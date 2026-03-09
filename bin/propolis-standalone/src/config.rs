@@ -37,6 +37,7 @@ pub struct Config {
     pub cpuid_profiles: BTreeMap<String, CpuidProfile>,
 
     pub cloudinit: Option<CloudInit>,
+    pub attest: Option<AttestConfig>,
 }
 impl Config {
     pub fn cpuid_profile(&self) -> Option<&CpuidProfile> {
@@ -174,10 +175,64 @@ pub struct CloudInit {
     pub network_config_path: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct FileConfig {
-    path: String,
-    workers: Option<NonZeroUsize>,
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeliosRotAttestBackend {
+    #[default]
+    Mock,
+    Os,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct HeliosRotAttestConfig {
+    pub backend: HeliosRotAttestBackend,
+
+    // required for mock backend
+    pub cert_chain_path: Option<String>,
+    pub alias_key_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OxideRotAttestBackend {
+    #[default]
+    Mock,
+    Ipcc,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct OxideRotAttestConfig {
+    pub backend: OxideRotAttestBackend,
+
+    // mock-only fields
+    pub cert_chain_path: Option<String>,
+    pub log_path: Option<String>,
+    pub alias_key_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct VmInstanceConfig {
+    pub instance_uuid: String,
+    pub boot_digest: Option<String>,
+    pub project_uuid: String,
+    pub silo_uuid: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct AttestConfig {
+    pub oxide_rot: OxideRotAttestConfig,
+    pub helios_rot: HeliosRotAttestConfig,
+    pub vm_instance_conf: VmInstanceConfig,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileConfig {
+    pub path: String,
+    pub workers: Option<NonZeroUsize>,
 }
 #[derive(Deserialize)]
 struct MemAsyncConfig {
@@ -213,7 +268,7 @@ impl VionaDeviceParams {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct VsockDevice {
     pub guest_cid: u64,
     pub port_mappings: Vec<VsockPortMapping>,
