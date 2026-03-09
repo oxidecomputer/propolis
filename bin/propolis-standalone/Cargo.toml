@@ -17,8 +17,10 @@ bhyve_api.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 cpuid_utils.workspace = true
 ctrlc.workspace = true
+oxide-rot = { workspace = true, features = [ "ipcc", "mock" ] }
 fatfs.workspace = true
 futures.workspace = true
+iddqd.workspace = true
 libc.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
@@ -30,6 +32,7 @@ crucible-client-types = { workspace = true, optional = true }
 cpuid_profile_config.workspace = true
 erased-serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 slog.workspace = true
 slog-async.workspace = true
 slog-dtrace.workspace = true
@@ -38,6 +41,7 @@ slog-term.workspace = true
 strum = { workspace = true, features = ["derive"] }
 tar.workspace = true
 uuid.workspace = true
+vm-attest.workspace = true
 pbind.workspace = true
 
 [features]

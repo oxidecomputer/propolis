@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::fs::File;
 use std::io::{Error, ErrorKind, IsTerminal, Result};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,6 +38,7 @@ use propolis::vcpu::Vcpu;
 use propolis::vmm::{Builder, Machine};
 use propolis::*;
 
+mod attestation;
 mod cidata;
 mod config;
 mod snapshot;
@@ -1456,6 +1458,18 @@ fn setup_instance(
                     guard.inventory.register(&vsock);
                     chipset_pci_attach(bdf, vsock);
                 }
+                "pci-virtio-vsock" => {
+                    let config = config::VsockDevice::from_opts(&dev.options)?;
+                    let bdf = bdf.unwrap();
+                    let vsock = hw::virtio::PciVirtioSock::new(
+                        512,
+                        GuestCid::try_from(config.guest_cid)?,
+                        log.new(slog::o!("dev" => "vsock")),
+                        config.port_mappings,
+                    );
+                    guard.inventory.register(&vsock);
+                    chipset_pci_attach(bdf, vsock);
+                }
                 _ => {
                     slog::error!(log, "unrecognized driver {driver}"; "name" => name);
                     return Err(Error::other("Unrecognized driver").into());
@@ -1677,13 +1691,17 @@ fn main() -> anyhow::Result<ExitCode> {
     propolis::common::DISPLAY_GUEST_DATA
         .store(true, std::sync::atomic::Ordering::SeqCst);
 
+    slog::debug!(log, "before config::parse");
     // Load/parse the config first, since it's required to size the tokio runtime
     // used to run the instance.
     let config = if restore {
         snapshot::restore_config(&target)
     } else {
+        slog::debug!(log, "config::parse");
         config::parse(&target)
     }?;
+
+    slog::debug!(log, "wtf");
 
     // Create tokio runtime, we don't use the tokio::main macro
     // since we'll block in main when we call `Instance::wait_for_state`
@@ -1695,6 +1713,66 @@ fn main() -> anyhow::Result<ExitCode> {
         oxide_tokio_rt::build(&mut builder)?
     };
     let _rt_guard = rt.enter();
+
+    // If configured, setup an attestation server
+    if let Some(ref attest_cfg) = config.attestation {
+        let vm_instance_conf: Option<vm_attest::VmInstanceConf> = None;
+        let vm_instance_conf = Arc::new(Mutex::new(vm_instance_conf));
+
+        attestation::populate_vm_instance_conf(
+            &vm_instance_conf,
+            &config,
+            attest_cfg,
+            &log,
+        )
+        .context("populate VmInstanceConf from config")?;
+        slog::debug!(
+            log,
+            "AttestationConfig: {:?}",
+            config.attestation.as_ref()
+        );
+        // search through devices for one bound to the vsock driver
+        // NOTE: this will find the first such device, all others are ignored
+        let (_, device) = config
+            .devices
+            .iter()
+            .find(|&(_, device)| device.driver == "pci-virtio-vsock")
+            .ok_or(anyhow::anyhow!(
+                "could not find 'pci-virtio-vsock' device"
+            ))?;
+        let vsock_device = config::VsockDevice::from_opts(&device.options)
+            .context("deserialize VsockDevice from device.options")?;
+        let attest_bind_addr =
+            attestation::get_sockaddr_from_vsock_mapping(&vsock_device)
+                .context("get bind address for attestation server")?;
+        slog::info!(
+            log,
+            "bind address for attestation server: {attest_bind_addr}"
+        );
+
+        let rot_backend =
+            attestation::attest_from_cfg(config.attestation.as_ref().unwrap())
+                .context("create VmInstanceRot from cfg")?;
+
+        let listener = TcpListener::bind(attest_bind_addr)
+            .context("bind to could not bind to attesation port")?;
+
+        let attest_log = log.clone();
+
+        // this seems to prevent clean shutdown
+        // can't use `tokio::spawn` because `run_server` isn't async
+        tokio::task::spawn_blocking(move || {
+            //let rot_backend = attestation::attest_from_cfg(&cfg_move)
+            //    .expect("create VmInstanceRot from cfg");
+
+            let _ = attestation::run_server(
+                &attest_log,
+                rot_backend,
+                listener,
+                vm_instance_conf,
+            );
+        });
+    }
 
     // Create the VM afresh or restore it from a snapshot
     let (inst, com1_sock) = if restore {

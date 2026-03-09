@@ -37,6 +37,7 @@ pub struct Config {
     pub cpuid_profiles: BTreeMap<String, CpuidProfile>,
 
     pub cloudinit: Option<CloudInit>,
+    pub attestation: Option<AttestationConfig>,
 }
 impl Config {
     pub fn cpuid_profile(&self) -> Option<&CpuidProfile> {
@@ -162,10 +163,34 @@ pub struct CloudInit {
     pub network_config_path: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct FileConfig {
-    path: String,
-    workers: Option<NonZeroUsize>,
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttestationBackend {
+    #[default]
+    Mock,
+    Ipcc,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AttestationConfig {
+    pub backend: AttestationBackend,
+
+    // qualifying data: minimal for now
+    pub instance_uuid: String,
+    pub boot_digest: Option<String>,
+    pub project_uuid: String,
+    pub silo_uuid: String,
+
+    // mock-only fields
+    pub pki_path: Option<String>,
+    pub log_path: Option<String>,
+    pub alias_key_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileConfig {
+    pub path: String,
+    pub workers: Option<NonZeroUsize>,
 }
 #[derive(Deserialize)]
 struct MemAsyncConfig {
@@ -201,7 +226,7 @@ impl VionaDeviceParams {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct VsockDevice {
     pub guest_cid: u64,
     pub port_mappings: Vec<VsockPortMapping>,
