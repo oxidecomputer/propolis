@@ -357,10 +357,18 @@ impl MachineInitializer<'_> {
                 let chipset_lpc =
                     i440fx::Piix3Lpc::create(self.machine.hdl.clone());
 
+                // XXX: The chipset should be independent from ACPI, but
+                // currently chipset_pm handles some ACPI power management
+                // operations and needs access to the SCI pin. It will be
+                // possible to move ACPI out of chipset once those operations
+                // are fully handled in ACPI.
+                let sci_pin = chipset_lpc.irq_pin(acpi::SCI_IRQ).unwrap();
+                let acpi = acpi::Acpi::create(sci_pin.into());
+
                 let chipset_pm = i440fx::Piix3PM::create(
                     self.machine.hdl.clone(),
                     chipset_hb.power_pin(),
-                    chipset_lpc.sci_pin(),
+                    acpi.sci_pin().expect("SCI pin is available"),
                     self.log.new(slog::o!("device" => "piix3pm")),
                 );
 
@@ -393,6 +401,10 @@ impl MachineInitializer<'_> {
                 self.devices.insert(
                     SpecKey::Name(chipset_pm.type_name().into()),
                     chipset_pm.clone(),
+                );
+                self.devices.insert(
+                    SpecKey::Name(acpi.type_name().into()),
+                    acpi.clone(),
                 );
 
                 // Record attachment for any bridges in PCI topology too
