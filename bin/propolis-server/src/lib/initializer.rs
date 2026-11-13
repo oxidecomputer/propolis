@@ -190,6 +190,7 @@ pub struct RegisteredChipset {
     chipset: Arc<dyn Chipset>,
     isa: Arc<i440fx::Piix3Lpc>,
     pm: Arc<i440fx::Piix3PM>,
+    pci_topology: pci::topology::FinishedTopology,
 }
 impl RegisteredChipset {
     pub fn pci_attach(&self, bdf: pci::Bdf, dev: Arc<dyn pci::Endpoint>) {
@@ -200,6 +201,9 @@ impl RegisteredChipset {
     }
     pub fn acpi_shutdown(&self) {
         self.pm.acpi_shutdown();
+    }
+    pub fn pci_topology(&self) -> &pci::topology::FinishedTopology {
+        &self.pci_topology
     }
     fn reset_pin(&self) -> Arc<dyn intr_pins::IntrPin> {
         self.chipset.reset_pin()
@@ -320,8 +324,7 @@ impl MachineInitializer<'_> {
             );
             pci_builder.add_bridge(desc)?;
         }
-        let pci::topology::FinishedTopology { topology: pci_topology, bridges } =
-            pci_builder.finish(self.machine)?;
+        let pci_topology = pci_builder.finish(self.machine)?;
 
         match self.spec.board.chipset {
             instance_spec::components::board::Chipset::I440Fx(i440fx) => {
@@ -347,7 +350,7 @@ impl MachineInitializer<'_> {
                 ));
 
                 let chipset_hb = i440fx::I440FxHostBridge::create(
-                    pci_topology,
+                    pci_topology.topology.clone(),
                     i440fx::Opts {
                         power_pin: Some(power_pin),
                         reset_pin: Some(reset_pin),
@@ -363,7 +366,11 @@ impl MachineInitializer<'_> {
                 // possible to move ACPI out of chipset once those operations
                 // are fully handled in ACPI.
                 let sci_pin = chipset_lpc.irq_pin(acpi::SCI_IRQ).unwrap();
-                let acpi = acpi::Acpi::create(sci_pin.into());
+                let acpi = acpi::Acpi::create(
+                    sci_pin.into(),
+                    pci_topology.topology.logical_bus_ids(),
+                    self.log.new(slog::o!("device" => "acpi")),
+                );
 
                 let chipset_pm = i440fx::Piix3PM::create(
                     self.machine.hdl.clone(),
@@ -410,23 +417,24 @@ impl MachineInitializer<'_> {
                 );
 
                 // Record attachment for any bridges in PCI topology too
-                for (bdf, bridge) in bridges {
+                for (bdf, bridge) in &pci_topology.bridges {
                     let spec_element = self
                         .spec
                         .pci_pci_bridges
                         .iter()
                         .find(|(_, spec_bridge)| {
-                            bdf == spec_bridge.pci_path.into()
+                            *bdf == spec_bridge.pci_path.into()
                         })
                         .expect("all PCI bridges are in the topology");
 
-                    self.devices.insert(spec_element.0.clone(), bridge);
+                    self.devices.insert(spec_element.0.clone(), bridge.clone());
                 }
 
                 Ok(RegisteredChipset {
                     chipset: chipset_hb,
                     isa: chipset_lpc,
                     pm: chipset_pm,
+                    pci_topology,
                 })
             }
         }
@@ -1493,6 +1501,7 @@ impl MachineInitializer<'_> {
         &self,
         acpi_variant: acpi::AcpiVariant,
         cpus: u8,
+        pci_topology: &pci::topology::FinishedTopology,
     ) -> Result<fwcfg::formats::AcpiTables, MachineInitError> {
         let (lowmem, _) = get_spec_guest_ram_limits(self.spec);
         let generators: Vec<_> = self
@@ -1519,6 +1528,7 @@ impl MachineInitializer<'_> {
             num_cpus: cpus,
             pci_window_32,
             pci_window_64: fwcfg::formats::PciWindow::empty(),
+            pci_topology,
             dsdt_generators: &generators,
             device_metadata: &self.device_metadata,
         };
@@ -1533,6 +1543,7 @@ impl MachineInitializer<'_> {
     pub fn initialize_fwcfg(
         &mut self,
         cpus: u8,
+        pci_topology: &pci::topology::FinishedTopology,
         bootrom_version: &Option<String>,
         acpi_variant: acpi::AcpiVariant,
     ) -> Result<Arc<ramfb::RamFb>, MachineInitError> {
@@ -1573,7 +1584,8 @@ impl MachineInitializer<'_> {
             .insert_named("etc/e820", e820_entry)
             .map_err(|e| MachineInitError::FwcfgInsertFailed("e820", e))?;
 
-        let acpi_entries = self.generate_acpi_tables(acpi_variant, cpus)?;
+        let acpi_entries =
+            self.generate_acpi_tables(acpi_variant, cpus, pci_topology)?;
         fwcfg.insert_named("etc/acpi/tables", acpi_entries.tables).map_err(
             |e| MachineInitError::FwcfgInsertFailed("acpi/tables", e),
         )?;

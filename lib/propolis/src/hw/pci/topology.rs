@@ -12,9 +12,12 @@ use crate::common::RWOp;
 use crate::hw::ids;
 use crate::vmm::Machine;
 
+use super::aml;
 use super::bridge::Bridge;
+use super::hotplug::HotpluggableSlots;
 use super::{Bdf, Bus, BusLocation, Endpoint, LintrCfg};
 
+use acpi_tables::{Aml, AmlSink};
 use thiserror::Error;
 
 /// A logical identifier for a bus in the topology. A bus's logical identifer
@@ -72,6 +75,10 @@ pub struct Topology {
 }
 
 impl Topology {
+    pub fn logical_bus_ids(&self) -> Vec<LogicalBusId> {
+        self.logical_buses.keys().cloned().collect()
+    }
+
     /// Attaches a device to a logical bus in this topology.
     ///
     /// # Errors
@@ -148,6 +155,20 @@ impl Topology {
             let _old = guard.routed_buses.remove(&routed_id);
             assert!(_old.is_some());
         }
+    }
+
+    fn hotpluggable_slots(
+        &self,
+        bus: LogicalBusId,
+    ) -> Result<HotpluggableSlots, PciTopologyError> {
+        Ok(self.bus(bus)?.hotpluggable_slots())
+    }
+
+    fn bus(&self, bus: LogicalBusId) -> Result<&Bus, PciTopologyError> {
+        self.logical_buses
+            .get(&bus)
+            .map(|idx| &self.buses[idx.0])
+            .ok_or(PciTopologyError::LogicalBusNotFound(bus))
     }
 
     #[cfg(test)]
@@ -336,6 +357,24 @@ impl Builder {
 pub struct FinishedTopology {
     pub topology: Arc<Topology>,
     pub bridges: Vec<(Bdf, Arc<Bridge>)>,
+}
+impl Aml for FinishedTopology {
+    fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
+        let mut bridges = BTreeMap::new();
+        for (bdf, bridge) in self.bridges.iter() {
+            bridges
+                .entry(bdf.bus.get())
+                .or_insert_with(|| BTreeSet::new())
+                .insert((bdf.location.dev.get(), bridge.downstream_bus_id().0));
+        }
+
+        let slots_fn =
+            |bus| self.topology.hotpluggable_slots(LogicalBusId(bus)).unwrap();
+        let bridges_fn = |bus| bridges.get(&bus).cloned();
+
+        // Bus 0 should always be present.
+        aml::Bus::new(0, &slots_fn, &bridges_fn).to_aml_bytes(sink);
+    }
 }
 
 #[cfg(test)]

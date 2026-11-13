@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use super::bar::BarDefine;
+use super::hotplug::HotpluggableSlots;
 use super::{BarN, BusLocation, Endpoint, LintrCfg};
 use crate::accessors::*;
 use crate::common::RWOp;
@@ -58,6 +59,10 @@ impl Bus {
     ) -> Option<Arc<dyn Endpoint>> {
         let inner = self.inner.lock().unwrap();
         inner.device_at(location)
+    }
+
+    pub fn hotpluggable_slots(&self) -> HotpluggableSlots {
+        self.inner.lock().unwrap().hotpluggable_slots()
     }
 }
 
@@ -125,6 +130,17 @@ impl Slot {
         }
         self.state.clone()
     }
+
+    /// Returns `true` if the slot is hotpluggable.
+    ///
+    /// Hotpluggable slots must be either empty (all functions are [None]) or
+    /// contain a single function at index 0 with the device in that function
+    /// being hotpluggable.
+    fn is_hotpluggable(&self) -> bool {
+        let [f0, others @ ..] = &self.funcs;
+        others.iter().all(|f| f.is_none())
+            && f0.as_ref().map_or(true, |dev| dev.is_hotpluggable())
+    }
 }
 
 struct BarState {
@@ -182,6 +198,15 @@ impl Inner {
             slot_state,
             self.acc_msi.child(Some(acc_name.clone())),
             self.acc_mem.child(Some(acc_name)),
+        )
+    }
+    fn hotpluggable_slots(&self) -> HotpluggableSlots {
+        HotpluggableSlots::from_iter(
+            self.slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.is_hotpluggable())
+                .map(|(i, _)| i as u8),
         )
     }
     fn bar_register(

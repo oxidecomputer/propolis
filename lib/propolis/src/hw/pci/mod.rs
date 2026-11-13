@@ -13,12 +13,14 @@ use crate::intr_pins::IntrPin;
 
 use strum::{EnumIter, FromRepr};
 
+mod aml;
 pub mod bar;
 pub mod bits;
 pub mod bridge;
 pub mod bus;
 mod cfgspace;
 pub(crate) mod device;
+pub mod hotplug;
 pub mod topology;
 
 #[cfg(test)]
@@ -299,6 +301,9 @@ pub type LintrCfg = (INTxPinID, Arc<dyn IntrPin>);
 
 pub trait Endpoint: Send + Sync {
     fn attach(&self, attachment: bus::Attachment);
+    fn is_hotpluggable(&self) -> bool {
+        false
+    }
     fn cfg_rw(&self, op: RWOp<'_, '_>);
     fn bar_rw(&self, bar: BarN, rwo: RWOp);
 }

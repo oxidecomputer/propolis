@@ -21,8 +21,11 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::common::Lifecycle;
+use crate::hw::pci::topology::LogicalBusId;
+use crate::hw::pci::Bdf;
 use crate::intr_pins::{IntrPin, OrGate, OrGateError};
 use crate::migrate::*;
 use crate::pio::PioBus;
@@ -35,9 +38,11 @@ pub mod file_sink;
 pub mod madt;
 pub mod rsdp;
 pub mod ssdt_edk2;
+pub mod ssdt_pci_hotplug;
 pub mod xsdt;
 
 mod gpe;
+mod pci_hotplug;
 
 pub use dsdt::{Dsdt, DsdtConfig, DsdtDeviceType, DsdtGenerator, DsdtScope};
 pub use facs::{Facs, FacsConfig};
@@ -53,7 +58,10 @@ pub use rsdp::{
     RSDP_XSDT_ADDR_OFFSET,
 };
 pub use ssdt_edk2::{SsdtEdk2, SsdtEdk2Config};
+pub use ssdt_pci_hotplug::SsdtPciHotplug;
 pub use xsdt::{Xsdt, XsdtConfig, XSDT_HEADER_LEN};
+
+use pci_hotplug::PciHotplug;
 
 // Values used to reference table checksums to recompute them after values are
 // changed during table generation.
@@ -92,13 +100,35 @@ const LOCAL_APIC_ADDR: u32 = 0xfee0_0000;
 // PAGE_SIZE (4096) in bhyve, but this value was inherited from EDK2.
 const LOCAL_APIC_LEN: u32 = 0x10_0000;
 
-// Register used for PCI hotplug. This value was chosen to match QEMU and the
-// original EDK2 ACPI tables.
+// Register used for ACPI general-purpose events (GPEs).
 //
-// Refer to the `piix4_acpi_system_hot_add_init` function in QEMU for more
-// information.
+// This value was chosen to match QEMU and the original EDK2 ACPI tables. Refer
+// to the `piix4_acpi_system_hot_add_init` function in QEMU source code for
+// more information.
 const GPE0_BLK_ADDR: u16 = 0xafe0;
 const GPE0_BLK_LEN: u8 = 4;
+
+#[derive(Debug, Eq, PartialEq, Error)]
+pub enum AcpiError {
+    #[error("invalid bdf {0}")]
+    InvalidBdf(Bdf),
+}
+
+/// List of ACPI general-purpose events (GPEs) handled by Propolis.
+///
+/// When adding a new GPE, ensure it doesn't conflict with any of the existing
+/// events (even if it has a different trigger).
+#[derive(Clone, Copy, Debug)]
+pub enum Gpe {
+    PciHotplug,
+}
+impl Gpe {
+    pub const fn event(self) -> gpe::Event {
+        match self {
+            Gpe::PciHotplug => gpe::Event::new(1, gpe::Trigger::Edge),
+        }
+    }
+}
 
 pub struct Acpi {
     // The SCI state can be driven by multiple inputs that are OR'ed to
@@ -110,10 +140,15 @@ pub struct Acpi {
 
     // Register block for general-purpose events.
     gpe0: Arc<gpe::RegisterBlock>,
-}
 
+    pci_hotplug: Arc<PciHotplug>,
+}
 impl Acpi {
-    pub fn create(sci_pin: Arc<dyn IntrPin>) -> Arc<Self> {
+    pub fn create(
+        sci_pin: Arc<dyn IntrPin>,
+        pci_logical_bus_ids: Vec<LogicalBusId>,
+        log: slog::Logger,
+    ) -> Arc<Self> {
         let sci_gate = OrGate::new(sci_pin);
 
         let gpe0_sci_pin = sci_gate.new_input().unwrap();
@@ -124,24 +159,47 @@ impl Acpi {
             gpe0_sci_pin,
         ));
 
-        Arc::new(Self { sci_gate, gpe0 })
+        let pci_hotplug = Arc::new(PciHotplug::new(
+            pci_logical_bus_ids,
+            log.new(slog::o!("component" => "pci_hotplug")),
+        ));
+
+        Arc::new(Self { sci_gate, gpe0, pci_hotplug })
     }
 
     pub fn attach(self: &Arc<Self>, pio: &PioBus) {
         self.gpe0.attach(pio);
+        self.pci_hotplug.attach(pio);
+    }
+
+    pub fn pci_hotplug(&self, bdf: Bdf) -> Result<(), AcpiError> {
+        self.pci_hotplug.hotplug(bdf)?;
+        self.gpe0.trigger(Gpe::PciHotplug.event());
+        Ok(())
+    }
+
+    pub fn pci_hot_unplug(&self, bdf: Bdf) -> Result<(), AcpiError> {
+        self.pci_hotplug.hot_unplug(bdf)?;
+        self.gpe0.trigger(Gpe::PciHotplug.event());
+        Ok(())
+    }
+
+    pub async fn pci_ejected(&self, bdf: Bdf) -> Result<(), AcpiError> {
+        self.pci_hotplug.ejected(bdf).await?;
+        Ok(())
     }
 
     pub fn sci_pin(&self) -> Result<Arc<dyn IntrPin>, OrGateError> {
         self.sci_gate.new_input()
     }
 }
-
 impl Lifecycle for Acpi {
     fn type_name(&self) -> &'static str {
         "acpi"
     }
     fn reset(&self) {
         self.gpe0.reset();
+        self.pci_hotplug.reset();
     }
     // TODO(luiz): Enable migration once the acpi device is exposed in the
     //             instance spec. Migrating without this option results in
@@ -153,7 +211,6 @@ impl Lifecycle for Acpi {
         Migrator::Multi(self)
     }
 }
-
 impl MigrateMulti for Acpi {
     fn export(
         &self,
@@ -161,6 +218,7 @@ impl MigrateMulti for Acpi {
         ctx: &MigrateCtx,
     ) -> Result<(), MigrateStateError> {
         MigrateMulti::export(&*self.gpe0, output, ctx)?;
+        MigrateMulti::export(&*self.pci_hotplug, output, ctx)?;
         Ok(())
     }
 
@@ -170,6 +228,7 @@ impl MigrateMulti for Acpi {
         ctx: &MigrateCtx,
     ) -> Result<(), MigrateStateError> {
         MigrateMulti::import(&*self.gpe0, offer, ctx)?;
+        MigrateMulti::import(&*self.pci_hotplug, offer, ctx)?;
         Ok(())
     }
 }
@@ -180,10 +239,15 @@ mod test {
     use crate::intr_pins::test::TestPin;
     use crate::migrate::test::MigrationDriver;
 
+    use pci_hotplug::test::*;
+
+    use slog::{Discard, Logger};
+
     #[test]
     fn sci() {
         let sci_output = Arc::new(TestPin::new());
-        let acpi = Acpi::create(sci_output.clone());
+        let log = Logger::root(Discard, slog::o!());
+        let acpi = Acpi::create(sci_output.clone(), vec![LogicalBusId(0)], log);
 
         let sci_input = acpi.sci_pin().unwrap();
 
@@ -213,7 +277,9 @@ mod test {
         // Populate source.
         let src = {
             let sci = Arc::new(TestPin::new());
-            let src = Acpi::create(sci);
+            let log = Logger::root(Discard, slog::o!());
+            let src =
+                Acpi::create(sci, vec![LogicalBusId(0), LogicalBusId(1)], log);
 
             // Guest sets EN bits to enable GPEs.
             gpe::test::pio_write(&src.gpe0, gpe::Register::En(0), 0b0101_0100);
@@ -233,16 +299,28 @@ mod test {
                 src.gpe0.trigger(*gpe);
             });
 
+            // Pending hotplug requests. They will also raise the hotplug GPE
+            // STS bit.
+            src.pci_hotplug(Bdf::new_unchecked(0, 1, 0)).unwrap();
+            src.pci_hotplug(Bdf::new_unchecked(0, 2, 0)).unwrap();
+            src.pci_hotplug(Bdf::new_unchecked(1, 3, 0)).unwrap();
+            write_bnum(&src.pci_hotplug, 1);
+
             src
         };
 
         // Create and migrate destination.
         let sci = Arc::new(TestPin::new());
-        let dest = Acpi::create(sci.clone());
+        let log = Logger::root(Discard, slog::o!());
+        let dest = Acpi::create(
+            sci.clone(),
+            vec![LogicalBusId(0), LogicalBusId(1)],
+            log,
+        );
         MigrationDriver::new().migrate(src.as_ref(), dest.as_ref());
 
         [
-            (gpe::Register::Sts(0), 0b0101_0000),
+            (gpe::Register::Sts(0), 0b0101_0010),
             (gpe::Register::Sts(1), 0b0010_1000),
             (gpe::Register::En(0), 0b0101_0100),
             (gpe::Register::En(1), 0b1010_1000),
@@ -256,9 +334,30 @@ mod test {
             );
         });
 
+        // Verify PCI hotplug state migration.
+        // Source was migrated with BNUM=1
+        assert_eq!(read_pciu(&dest.pci_hotplug), 0b0001000);
+        write_bnum(&dest.pci_hotplug, 0);
+        assert_eq!(read_pciu(&dest.pci_hotplug), 0b0000110);
+
         // SCI should be asserted, but it should not rise again after the
         // migration to avoid generating a new interrupt in the destination.
         assert!(sci.is_asserted());
         assert_eq!(sci.rises(), 0);
+    }
+
+    #[test]
+    #[should_panic = "state is not ready to be exported"]
+    fn migrate_fail_pending_hot_unplug() {
+        // Populate source.
+        let sci = Arc::new(TestPin::new());
+        let log = Logger::root(Discard, slog::o!());
+        let src =
+            Acpi::create(sci, vec![LogicalBusId(0), LogicalBusId(1)], log);
+
+        // Pending hot-unplug request prevent migration.
+        src.pci_hot_unplug(Bdf::new_unchecked(0, 1, 0)).unwrap();
+
+        MigrationDriver::new().export(src.as_ref());
     }
 }

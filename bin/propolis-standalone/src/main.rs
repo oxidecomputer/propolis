@@ -27,6 +27,7 @@ use propolis::common::{DeviceMetadataMap, GB, MB};
 use propolis::enlightenment::{bhyve, hyperv, Enlightenment};
 use propolis::firmware::{acpi, smbios};
 use propolis::hw::chipset::{i440fx, Chipset};
+use propolis::hw::pci;
 use propolis::hw::ps2::ctrl::PS2Ctrl;
 use propolis::hw::qemu::fwcfg;
 use propolis::hw::uart::{LpcUart, LpcUartMetadata};
@@ -1105,6 +1106,7 @@ fn generate_acpi_tables(
     acpi_variant: acpi::AcpiVariant,
     num_cpus: u8,
     lowmem: usize,
+    pci_topology: &pci::topology::FinishedTopology,
     inventory: &Inventory,
     device_metadata: &DeviceMetadataMap,
     log: &slog::Logger,
@@ -1134,6 +1136,7 @@ fn generate_acpi_tables(
         num_cpus,
         pci_window_32,
         pci_window_64: fwcfg::formats::PciWindow::empty(),
+        pci_topology,
         dsdt_generators: &generators,
         device_metadata,
     };
@@ -1216,10 +1219,10 @@ fn setup_instance(
 
     let (power_pin, reset_pin) = inst.generate_pins();
     let pci_topo =
-        propolis::hw::pci::topology::Builder::new().finish(machine)?.topology;
+        propolis::hw::pci::topology::Builder::new().finish(machine)?;
 
     let chipset_hb = i440fx::I440FxHostBridge::create(
-        pci_topo,
+        pci_topo.topology.clone(),
         i440fx::Opts {
             power_pin: Some(power_pin),
             reset_pin: Some(reset_pin),
@@ -1229,7 +1232,11 @@ fn setup_instance(
     let chipset_lpc = i440fx::Piix3Lpc::create(machine.hdl.clone());
 
     let sci_pin = chipset_lpc.irq_pin(acpi::SCI_IRQ).unwrap();
-    let acpi = acpi::Acpi::create(sci_pin.into());
+    let acpi = acpi::Acpi::create(
+        sci_pin.into(),
+        pci_topo.topology.logical_bus_ids(),
+        log.new(slog::o!("device" => "acpi")),
+    );
 
     let chipset_pm = i440fx::Piix3PM::create(
         machine.hdl.clone(),
@@ -1553,6 +1560,7 @@ fn setup_instance(
         config.main.acpi_variant,
         cpus,
         lowmem,
+        &pci_topo,
         &guard.inventory,
         &device_metadata,
         log,

@@ -580,6 +580,7 @@ async fn initialize_vm_objects(
 
     let ramfb = init.initialize_fwcfg(
         spec.board.cpus,
+        chipset.pci_topology(),
         &options.bootrom_version,
         spec.board.acpi_variant,
     )?;
