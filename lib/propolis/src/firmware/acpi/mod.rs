@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::Lifecycle;
 use crate::common::RWOp;
+use crate::hw::pci::topology::HotplugTopology;
+use crate::hw::pci::Bdf;
 use crate::intr_pins::{IntrPin, OrGate, OrGateError};
 use crate::migrate::*;
 use crate::pio::{PioBus, PioFn};
@@ -36,9 +38,11 @@ pub mod file_sink;
 pub mod madt;
 pub mod rsdp;
 pub mod ssdt_edk2;
+pub mod ssdt_pci_hotplug;
 pub mod xsdt;
 
 mod gpe;
+mod pci_hotplug;
 
 pub use dsdt::{Dsdt, DsdtConfig, DsdtDeviceType, DsdtGenerator, DsdtScope};
 pub use facs::{Facs, FacsConfig};
@@ -54,7 +58,11 @@ pub use rsdp::{
     RSDP_XSDT_ADDR_OFFSET,
 };
 pub use ssdt_edk2::{SsdtEdk2, SsdtEdk2Config};
+pub use ssdt_pci_hotplug::SsdtPciHotplug;
 pub use xsdt::{Xsdt, XsdtConfig, XSDT_HEADER_LEN};
+
+use pci_hotplug::AcpiPciHotplug;
+pub use pci_hotplug::AcpiPciHotplugError;
 
 // Values used to reference table checksums to recompute them after values are
 // changed during table generation.
@@ -93,13 +101,29 @@ const LOCAL_APIC_ADDR: u32 = 0xfee0_0000;
 // PAGE_SIZE (4096) in bhyve, but this value was inherited from EDK2.
 const LOCAL_APIC_LEN: u32 = 0x10_0000;
 
-// Register used for PCI hotplug. This value was chosen to match QEMU and the
-// original EDK2 ACPI tables.
+// Register used for ACPI general-purpose events (GPEs).
 //
-// Refer to the `piix4_acpi_system_hot_add_init` function in QEMU for more
-// information.
+// This value was chosen to match QEMU and the original EDK2 ACPI tables. Refer
+// to the `piix4_acpi_system_hot_add_init` function in QEMU source code for
+// more information.
 const GPE0_BLK_ADDR: u16 = 0xafe0;
 const GPE0_BLK_LEN: u8 = 4;
+
+/// List of ACPI general-purpose events (GPEs) handled by Propolis.
+///
+/// When adding a new GPE, ensure it doesn't conflict with any of the existing
+/// events (even if it has a different trigger).
+#[derive(Clone, Copy, Debug)]
+pub enum Gpe {
+    PciHotplug,
+}
+impl Gpe {
+    pub const fn event(self) -> gpe::Event {
+        match self {
+            Gpe::PciHotplug => gpe::Event::new(1, gpe::Trigger::Edge),
+        }
+    }
+}
 
 pub struct Acpi {
     // The SCI state can be driven by multiple inputs that are OR'ed to
@@ -111,10 +135,11 @@ pub struct Acpi {
 
     // Register block for general-purpose events.
     gpe0: gpe::RegisterBlock,
-}
 
+    pci_hotplug: AcpiPciHotplug,
+}
 impl Acpi {
-    pub fn create(sci_pin: Arc<dyn IntrPin>) -> Arc<Self> {
+    pub fn create(sci_pin: Arc<dyn IntrPin>, log: slog::Logger) -> Arc<Self> {
         let sci_gate = OrGate::new(sci_pin);
 
         let gpe0_sci_pin = sci_gate.new_input().unwrap();
@@ -125,7 +150,11 @@ impl Acpi {
             gpe0_sci_pin,
         );
 
-        Arc::new(Self { sci_gate, gpe0 })
+        let pci_hotplug = AcpiPciHotplug::new(
+            log.new(slog::o!("component" => "pci_hotplug")),
+        );
+
+        Arc::new(Self { sci_gate, gpe0, pci_hotplug })
     }
 
     pub fn attach(self: &Arc<Self>, pio: &PioBus) {
@@ -135,6 +164,43 @@ impl Acpi {
             GPE0_BLK_LEN.into(),
             |this, port, rwo| this.gpe0.pio_rw(port, rwo),
         );
+
+        self.register_pio(
+            pio,
+            ssdt_pci_hotplug::PCI_HOTPLUG_IO_ADDR,
+            ssdt_pci_hotplug::PCI_HOTPLUG_IO_LEN.into(),
+            |this, port, rwo| this.pci_hotplug.pio_rw(port, rwo),
+        );
+    }
+
+    pub fn initialize(&self, topo: HotplugTopology) {
+        self.pci_hotplug.initialize(topo);
+    }
+
+    pub fn pci_notify_attached(
+        &self,
+        bdf: Bdf,
+    ) -> Result<(), AcpiPciHotplugError> {
+        self.pci_hotplug.notify_attached(bdf)?;
+        self.gpe0.trigger(Gpe::PciHotplug.event());
+        Ok(())
+    }
+
+    pub fn pci_request_eject(
+        &self,
+        bdf: Bdf,
+    ) -> Result<(), AcpiPciHotplugError> {
+        self.pci_hotplug.request_eject(bdf)?;
+        self.gpe0.trigger(Gpe::PciHotplug.event());
+        Ok(())
+    }
+
+    pub async fn pci_ejected(
+        &self,
+        bdf: Bdf,
+    ) -> Result<(), AcpiPciHotplugError> {
+        self.pci_hotplug.ejected(bdf).await?;
+        Ok(())
     }
 
     pub fn sci_pin(&self) -> Result<Arc<dyn IntrPin>, OrGateError> {
@@ -154,13 +220,13 @@ impl Acpi {
         pio.register(addr, len, piofn).unwrap();
     }
 }
-
 impl Lifecycle for Acpi {
     fn type_name(&self) -> &'static str {
         "acpi"
     }
     fn reset(&self) {
         self.gpe0.reset();
+        self.pci_hotplug.reset();
     }
     // TODO(luiz): Enable migration once the acpi device is exposed in the
     //             instance spec. Migrating without this option results in
@@ -172,7 +238,6 @@ impl Lifecycle for Acpi {
         Migrator::Multi(self)
     }
 }
-
 impl MigrateMulti for Acpi {
     fn export(
         &self,
@@ -180,6 +245,7 @@ impl MigrateMulti for Acpi {
         ctx: &MigrateCtx,
     ) -> Result<(), MigrateStateError> {
         MigrateMulti::export(&self.gpe0, output, ctx)?;
+        MigrateMulti::export(&self.pci_hotplug, output, ctx)?;
         Ok(())
     }
 
@@ -189,20 +255,30 @@ impl MigrateMulti for Acpi {
         ctx: &MigrateCtx,
     ) -> Result<(), MigrateStateError> {
         MigrateMulti::import(&self.gpe0, offer, ctx)?;
+        MigrateMulti::import(&self.pci_hotplug, offer, ctx)?;
         Ok(())
     }
 }
 
 #[cfg(test)]
-mod test {
+pub mod test {
     use super::*;
+
+    use std::fmt::Write;
+
+    use slog::{Discard, Logger};
+
+    use crate::hw::pci::topology::test::new_hotplug_topology;
     use crate::intr_pins::test::TestPin;
     use crate::migrate::test::MigrationDriver;
+
+    use pci_hotplug::test::*;
 
     #[test]
     fn sci() {
         let sci_output = Arc::new(TestPin::new());
-        let acpi = Acpi::create(sci_output.clone());
+        let log = Logger::root(Discard, slog::o!());
+        let acpi = Acpi::create(sci_output.clone(), log);
 
         let sci_input = acpi.sci_pin().unwrap();
 
@@ -229,10 +305,17 @@ mod test {
 
     #[test]
     fn migrate() {
+        let dev1 = Bdf::new_unchecked(0, 1, 0);
+        let dev2 = Bdf::new_unchecked(0, 2, 0);
+        let dev3 = Bdf::new_unchecked(1, 3, 0);
+        let topo = new_hotplug_topology(&[dev1, dev2, dev3]);
+
         // Populate source.
         let src = {
             let sci = Arc::new(TestPin::new());
-            let src = Acpi::create(sci);
+            let log = Logger::root(Discard, slog::o!());
+            let src = Acpi::create(sci, log);
+            src.initialize(topo.clone());
 
             // Guest sets EN bits to enable GPEs.
             gpe::test::pio_write(&src.gpe0, gpe::Register::En(0), 0b0101_0100);
@@ -252,16 +335,26 @@ mod test {
                 src.gpe0.trigger(*gpe);
             });
 
+            // Pending hotplug requests. They will also raise the hotplug GPE
+            // STS bit.
+            src.pci_notify_attached(dev1).unwrap();
+            src.pci_notify_attached(dev2).unwrap();
+            src.pci_notify_attached(dev3).unwrap();
+            write_bnum(&src.pci_hotplug, 1);
+
             src
         };
 
         // Create and migrate destination.
         let sci = Arc::new(TestPin::new());
-        let dest = Acpi::create(sci.clone());
+        let log = Logger::root(Discard, slog::o!());
+        let dest = Acpi::create(sci.clone(), log);
+        dest.initialize(topo);
+
         MigrationDriver::new().migrate(src.as_ref(), dest.as_ref());
 
         [
-            (gpe::Register::Sts(0), 0b0101_0000),
+            (gpe::Register::Sts(0), 0b0101_0010),
             (gpe::Register::Sts(1), 0b0010_1000),
             (gpe::Register::En(0), 0b0101_0100),
             (gpe::Register::En(1), 0b1010_1000),
@@ -275,9 +368,84 @@ mod test {
             );
         });
 
+        // Verify PCI hotplug state migration.
+        // Source was migrated with BNUM=1
+        assert_eq!(read_pciu(&dest.pci_hotplug), 0b0001000);
+        write_bnum(&dest.pci_hotplug, 0);
+        assert_eq!(read_pciu(&dest.pci_hotplug), 0b0000110);
+
         // SCI should be asserted, but it should not rise again after the
         // migration to avoid generating a new interrupt in the destination.
         assert!(sci.is_asserted());
         assert_eq!(sci.rises(), 0);
+    }
+
+    #[test]
+    #[should_panic = "state is not ready to be exported"]
+    fn migrate_fail_pending_hot_unplug() {
+        // Populate source.
+        let sci = Arc::new(TestPin::new());
+        let log = Logger::root(Discard, slog::o!());
+        let src = Acpi::create(sci, log);
+
+        let dev = Bdf::new_unchecked(0, 1, 0);
+        let topo = new_hotplug_topology(&[dev]);
+        src.initialize(topo);
+
+        // Pending hot-unplug request prevent migration.
+        src.pci_request_eject(dev).unwrap();
+
+        MigrationDriver::new().export(src.as_ref());
+    }
+
+    /// Asserts that two ACPI tables are equal.
+    ///
+    /// Golden files for expected ACPI tables are stored in the `testdata`
+    /// directory. Use `propolis-server` with the `acpi-debug` feature enabled
+    /// to create new test files or update existing ones.
+    ///
+    /// ```
+    /// cargo build --bin propolis-server --features acpi-debug
+    /// ```
+    ///
+    /// The generated ACPI tables will be written to a directory called `acpi`
+    /// in the working directory in which `propolis-server` is running. You can
+    /// copy them over to `testdata`.
+    ///
+    /// To debug test failures, feed the hex ACPI table representation from the
+    /// right side of the failed assertion message to `xxd -r -p` and save the
+    /// output to a file.
+    ///
+    /// ```
+    /// $ cargo test
+    /// ...
+    /// assertion `left == right` failed:
+    ///  left: "46414350f400000003..."
+    ///  right: "46414350f400000003..."
+    /// ...
+    ///
+    /// $ echo '46414350f400000003...' | xxd -r -p > acpi_got.dat
+    /// ```
+    ///
+    /// You can compare the binary file directly against the expected file in
+    /// `testdata` or decompile the AML code into ASL using the `iasl` tool
+    /// from the ACPICA project.
+    ///
+    /// ```
+    /// iasl -d acpi_got.dat
+    /// ```
+    #[track_caller]
+    pub fn assert_acpi_table(expected: &[u8], got: &[u8]) {
+        let mut expected_hex = String::new();
+        for b in expected {
+            write!(expected_hex, "{:02x}", b).unwrap();
+        }
+
+        let mut got_hex = String::new();
+        for b in got {
+            write!(got_hex, "{:02x}", b).unwrap();
+        }
+
+        assert_eq!(expected_hex, got_hex);
     }
 }

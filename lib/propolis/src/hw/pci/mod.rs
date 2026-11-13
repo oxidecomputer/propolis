@@ -27,6 +27,8 @@ pub(crate) mod test;
 pub use bus::Bus;
 pub use device::*;
 
+use topology::LogicalBusId;
+
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Ord, PartialOrd)]
 pub struct BusNum(u8);
 impl BusNum {
@@ -301,6 +303,13 @@ pub trait Endpoint: Send + Sync {
     fn attach(&self, attachment: bus::Attachment);
     fn cfg_rw(&self, op: RWOp<'_, '_>);
     fn bar_rw(&self, bar: BarN, rwo: RWOp);
+
+    fn is_hotpluggable(&self) -> bool {
+        false
+    }
+    fn downstream_bus_id(&self) -> Option<LogicalBusId> {
+        None
+    }
 }
 
 fn cfg_addr_parse(addr: u32) -> Option<(Bdf, u8)> {

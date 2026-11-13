@@ -6,12 +6,21 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use thiserror::Error;
+
 use super::bar::BarDefine;
+use super::topology::HotplugSlotState;
 use super::{BarN, BusLocation, Endpoint, LintrCfg};
 use crate::accessors::*;
 use crate::common::RWOp;
 use crate::mmio::{MmioBus, MmioFn};
 use crate::pio::{PioBus, PioFn};
+
+#[derive(Debug, Error)]
+pub enum PciBusError {
+    #[error("bus is frozen")]
+    BusIsFrozen,
+}
 
 pub struct Bus {
     inner: Arc<Mutex<Inner>>,
@@ -38,6 +47,7 @@ impl Bus {
         lintr_cfg: Option<LintrCfg>,
     ) {
         let mut inner = self.inner.lock().unwrap();
+
         let (slot_state, acc_msi, acc_mem) =
             inner.attach(location, dev.clone());
 
@@ -58,6 +68,10 @@ impl Bus {
     ) -> Option<Arc<dyn Endpoint>> {
         let inner = self.inner.lock().unwrap();
         inner.device_at(location)
+    }
+
+    pub fn slots_hotplug_state(&self) -> [HotplugSlotState; SLOTS_PER_BUS] {
+        self.inner.lock().unwrap().slots_hotplug_state()
     }
 }
 
@@ -98,7 +112,7 @@ struct SlotState {
     is_multifunc: AtomicBool,
 }
 
-const SLOTS_PER_BUS: usize = 32;
+pub const SLOTS_PER_BUS: usize = 32;
 const FUNCS_PER_SLOT: usize = 8;
 
 #[derive(Default)]
@@ -124,6 +138,31 @@ impl Slot {
             }
         }
         self.state.clone()
+    }
+
+    fn hotplug_state(&self) -> HotplugSlotState {
+        let [f0, others @ ..] = &self.funcs;
+        match f0 {
+            None => {
+                if others.iter().all(|f| f.is_none()) {
+                    return HotplugSlotState::Hotpluggable;
+                }
+                return HotplugSlotState::NotHotpluggable;
+            }
+            Some(dev) => {
+                if others.iter().any(|f| f.is_some()) {
+                    return HotplugSlotState::NotHotpluggable;
+                }
+                if let Some(downstream_bus_id) = dev.downstream_bus_id() {
+                    return HotplugSlotState::Bridge { downstream_bus_id };
+                }
+                if dev.is_hotpluggable() {
+                    return HotplugSlotState::Hotpluggable;
+                } else {
+                    return HotplugSlotState::NotHotpluggable;
+                }
+            }
+        }
     }
 }
 
@@ -250,6 +289,9 @@ impl Inner {
                 }
             }
         }
+    }
+    fn slots_hotplug_state(&self) -> [HotplugSlotState; SLOTS_PER_BUS] {
+        std::array::from_fn(|i| self.slots[i].hotplug_state())
     }
 }
 

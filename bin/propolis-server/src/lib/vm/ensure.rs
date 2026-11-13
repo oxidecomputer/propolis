@@ -546,7 +546,7 @@ async fn initialize_vm_objects(
     };
 
     init.initialize_rom(options.bootrom_path.as_path())?;
-    let chipset = init.initialize_chipset(
+    let (chipset, acpi) = init.initialize_chipset(
         &(event_queue.clone()
             as Arc<dyn super::guest_event::ChipsetEventHandler>),
     )?;
@@ -578,11 +578,14 @@ async fn initialize_vm_objects(
         .initialize_storage_devices(&chipset, options.nexus_client.clone())
         .await?;
 
+    let pci_hp_topology = chipset.pci_hotplug_topology();
     let ramfb = init.initialize_fwcfg(
         spec.board.cpus,
+        &pci_hp_topology,
         &options.bootrom_version,
         spec.board.acpi_variant,
     )?;
+    acpi.initialize(pci_hp_topology);
 
     // If we have a VM RoT, that RoT needs to be able to collect some
     // information about the guest before it can be actually usable. It will do

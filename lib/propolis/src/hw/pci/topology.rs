@@ -13,6 +13,7 @@ use crate::hw::ids;
 use crate::vmm::Machine;
 
 use super::bridge::Bridge;
+use super::bus::SLOTS_PER_BUS;
 use super::{Bdf, Bus, BusLocation, Endpoint, LintrCfg};
 
 use thiserror::Error;
@@ -148,6 +149,19 @@ impl Topology {
             let _old = guard.routed_buses.remove(&routed_id);
             assert!(_old.is_some());
         }
+    }
+
+    /// Returns the hotplug view of the PCI topology.
+    ///
+    /// This method is expected to be called after all devices have been
+    /// attached.
+    pub fn hotplug_topology(&self) -> HotplugTopology {
+        let mut topo = HotplugTopology::new();
+        for (&bus_id, bus_idx) in &self.logical_buses {
+            let bus = &self.buses[bus_idx.0];
+            topo.add_bus(bus_id, bus.slots_hotplug_state());
+        }
+        topo
     }
 
     #[cfg(test)]
@@ -338,8 +352,55 @@ pub struct FinishedTopology {
     pub bridges: Vec<(Bdf, Arc<Bridge>)>,
 }
 
+type BusHotplugSlotState = [HotplugSlotState; SLOTS_PER_BUS];
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum HotplugSlotState {
+    NotHotpluggable,
+    Hotpluggable,
+    Bridge { downstream_bus_id: LogicalBusId },
+}
+impl HotplugSlotState {
+    pub fn is_hotpluggable(self) -> bool {
+        self == HotplugSlotState::Hotpluggable
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HotplugTopology {
+    slots: BTreeMap<LogicalBusId, BusHotplugSlotState>,
+}
+impl HotplugTopology {
+    pub fn new() -> Self {
+        Self { slots: BTreeMap::new() }
+    }
+
+    pub fn add_bus(
+        &mut self,
+        bus_id: LogicalBusId,
+        slots: BusHotplugSlotState,
+    ) {
+        self.slots.insert(bus_id, slots);
+    }
+
+    pub fn slots_iter(
+        &self,
+        bus_id: LogicalBusId,
+    ) -> impl Iterator<Item = &HotplugSlotState> {
+        self.slots.get(&bus_id).unwrap().iter()
+    }
+
+    pub fn logical_bus_ids(&self) -> impl Iterator<Item = &LogicalBusId> {
+        self.slots.keys()
+    }
+
+    pub fn slots(&self, bus_id: LogicalBusId) -> Option<&BusHotplugSlotState> {
+        self.slots.get(&bus_id)
+    }
+}
+
 #[cfg(test)]
-mod test {
+pub mod test {
     use crate::common::ReadOp;
     use crate::vmm::Machine;
 
@@ -454,5 +515,18 @@ mod test {
 
         assert_eq!(bridges.len(), 1);
         assert_eq!(bridges[0].0, Bdf::new(0, 1, 0).unwrap());
+    }
+
+    pub fn new_hotplug_topology(bdfs: &[Bdf]) -> HotplugTopology {
+        let mut topo = HotplugTopology { slots: BTreeMap::new() };
+        for bdf in bdfs {
+            let bus = topo
+                .slots
+                .entry(LogicalBusId(bdf.bus.get()))
+                .or_insert([HotplugSlotState::NotHotpluggable; SLOTS_PER_BUS]);
+            bus[bdf.location.dev.get() as usize] =
+                HotplugSlotState::Hotpluggable;
+        }
+        topo
     }
 }

@@ -126,6 +126,10 @@ impl Bridge {
         })
     }
 
+    pub fn downstream_bus_id(&self) -> LogicalBusId {
+        self.inner.lock().unwrap().downstream_bus_id
+    }
+
     fn cfg_header_rw(&self, mut rwo: RWOp) {
         CFG_HEADER_MAP.process(&mut rwo, |id, rwo| match rwo {
             RWOp::Read(ro) => {
@@ -337,6 +341,10 @@ impl Endpoint for Bridge {
         // be described in a BAR (and indeed their BARs are read-only), so this
         // routine should never be reached.
         panic!("unexpected BAR-defined region I/O in PCI bridge");
+    }
+
+    fn downstream_bus_id(&self) -> Option<LogicalBusId> {
+        Some(Bridge::downstream_bus_id(self))
     }
 }
 

@@ -37,7 +37,7 @@ use propolis::hw::bhyve::BhyveHpet;
 use propolis::hw::chipset::{i440fx, Chipset};
 use propolis::hw::ibmpc;
 use propolis::hw::pci;
-use propolis::hw::pci::topology::PciTopologyError;
+use propolis::hw::pci::topology::{HotplugTopology, PciTopologyError};
 use propolis::hw::ps2::ctrl::PS2Ctrl;
 use propolis::hw::qemu::pvpanic::QemuPvpanic;
 use propolis::hw::qemu::{
@@ -195,6 +195,9 @@ impl RegisteredChipset {
     pub fn pci_attach(&self, bdf: pci::Bdf, dev: Arc<dyn pci::Endpoint>) {
         self.chipset.pci_attach(bdf, dev, self.isa.route_lintr(bdf));
     }
+    pub fn pci_hotplug_topology(&self) -> HotplugTopology {
+        self.chipset.pci_hotplug_topology()
+    }
     pub fn irq_pin(&self, irq: u8) -> Option<Box<dyn intr_pins::IntrPin>> {
         self.isa.irq_pin(irq)
     }
@@ -311,7 +314,7 @@ impl MachineInitializer<'_> {
     pub fn initialize_chipset(
         &mut self,
         event_handler: &Arc<dyn super::vm::guest_event::ChipsetEventHandler>,
-    ) -> Result<RegisteredChipset, MachineInitError> {
+    ) -> Result<(RegisteredChipset, Arc<acpi::Acpi>), MachineInitError> {
         let mut pci_builder = pci::topology::Builder::new();
         for bridge in self.spec.pci_pci_bridges.values() {
             let desc = pci::topology::BridgeDescription::new(
@@ -363,7 +366,10 @@ impl MachineInitializer<'_> {
                 // possible to move ACPI out of chipset once those operations
                 // are fully handled in ACPI.
                 let sci_pin = chipset_lpc.irq_pin(acpi::SCI_IRQ).unwrap();
-                let acpi = acpi::Acpi::create(sci_pin.into());
+                let acpi = acpi::Acpi::create(
+                    sci_pin.into(),
+                    self.log.new(slog::o!("device" => "acpi")),
+                );
 
                 let chipset_pm = i440fx::Piix3PM::create(
                     self.machine.hdl.clone(),
@@ -423,11 +429,14 @@ impl MachineInitializer<'_> {
                     self.devices.insert(spec_element.0.clone(), bridge);
                 }
 
-                Ok(RegisteredChipset {
-                    chipset: chipset_hb,
-                    isa: chipset_lpc,
-                    pm: chipset_pm,
-                })
+                Ok((
+                    RegisteredChipset {
+                        chipset: chipset_hb,
+                        isa: chipset_lpc,
+                        pm: chipset_pm,
+                    },
+                    acpi,
+                ))
             }
         }
     }
@@ -1493,6 +1502,7 @@ impl MachineInitializer<'_> {
         &self,
         acpi_variant: acpi::AcpiVariant,
         cpus: u8,
+        pci_topology: &HotplugTopology,
     ) -> Result<fwcfg::formats::AcpiTables, MachineInitError> {
         let (lowmem, _) = get_spec_guest_ram_limits(self.spec);
         let generators: Vec<_> = self
@@ -1519,6 +1529,7 @@ impl MachineInitializer<'_> {
             num_cpus: cpus,
             pci_window_32,
             pci_window_64: fwcfg::formats::PciWindow::empty(),
+            pci_topology,
             dsdt_generators: &generators,
             device_metadata: &self.device_metadata,
         };
@@ -1533,6 +1544,7 @@ impl MachineInitializer<'_> {
     pub fn initialize_fwcfg(
         &mut self,
         cpus: u8,
+        pci_topology: &HotplugTopology,
         bootrom_version: &Option<String>,
         acpi_variant: acpi::AcpiVariant,
     ) -> Result<Arc<ramfb::RamFb>, MachineInitError> {
@@ -1573,7 +1585,8 @@ impl MachineInitializer<'_> {
             .insert_named("etc/e820", e820_entry)
             .map_err(|e| MachineInitError::FwcfgInsertFailed("e820", e))?;
 
-        let acpi_entries = self.generate_acpi_tables(acpi_variant, cpus)?;
+        let acpi_entries =
+            self.generate_acpi_tables(acpi_variant, cpus, pci_topology)?;
         fwcfg.insert_named("etc/acpi/tables", acpi_entries.tables).map_err(
             |e| MachineInitError::FwcfgInsertFailed("acpi/tables", e),
         )?;
