@@ -777,7 +777,7 @@ impl Instance {
 fn build_machine(
     log: &slog::Logger,
     name: &str,
-    max_cpu: u16,
+    vcpu_ids: &[u16],
     lowmem: usize,
     highmem: usize,
     use_reservoir: bool,
@@ -791,7 +791,7 @@ fn build_machine(
             ..Default::default()
         },
     )?
-    .max_cpus(max_cpu)?
+    .vcpu_ids(vcpu_ids.iter().copied())?
     .add_mem_region(0, lowmem, "lowmem")?
     .add_rom_region(0x1_0000_0000 - MAX_ROM_SIZE, MAX_ROM_SIZE, "bootrom")?
     .add_mmio_region(0xc000_0000, 0x2000_0000, "dev32")?
@@ -1124,7 +1124,7 @@ fn generate_bootorder(
 
 fn generate_acpi_tables(
     acpi_variant: acpi::AcpiVariant,
-    num_cpus: u16,
+    apic_ids: &[u32],
     lowmem: usize,
     inventory: &Inventory,
     device_metadata: &DeviceMetadataMap,
@@ -1152,7 +1152,7 @@ fn generate_acpi_tables(
 
     let config = &fwcfg::formats::AcpiConfig {
         acpi_variant,
-        num_cpus,
+        apic_ids,
         pci_window_32,
         pci_window_64: fwcfg::formats::PciWindow::empty(),
         dsdt_generators: &generators,
@@ -1163,6 +1163,24 @@ fn generate_acpi_tables(
     Ok(acpi_tables.build())
 }
 
+/// Wrapper to pretty-print vCPU IDs by collapsing consecutive IDs into ranges.
+struct VcpuIds<'a>(&'a [u16]);
+
+impl fmt::Display for VcpuIds<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let runs = self.0.chunk_by(|&a, &b| a.checked_add(1) == Some(b));
+        for (i, run) in runs.enumerate() {
+            let sep = if i == 0 { "" } else { "," };
+            match run {
+                [id] => write!(f, "{sep}{id}")?,
+                [start, .., end] => write!(f, "{sep}{start}-{end}")?,
+                [] => unreachable!("chunk_by never returns empty chunks"),
+            }
+        }
+        Ok(())
+    }
+}
+
 fn setup_instance(
     config: config::Config,
     from_restore: bool,
@@ -1170,6 +1188,26 @@ fn setup_instance(
 ) -> anyhow::Result<(Instance, Arc<UDSock>)> {
     let vm_name = &config.main.name;
     let cpus = config.main.cpus;
+    let vcpu_ids: Vec<u16> = match &config.main.vcpu_ids {
+        Some(ids) => {
+            if ids.len() != usize::from(cpus) {
+                anyhow::bail!(
+                    "vcpu_ids has {} entries but cpus is {cpus}",
+                    ids.len()
+                );
+            }
+            // bhyve uses vCPU IDs as APIC IDs, and the MADT can't yet
+            // describe APIC IDs that require x2APIC (propolis#956).
+            if let Some(id) = ids.iter().find(|&&id| id >= 0xff) {
+                anyhow::bail!(
+                    "vcpu_ids contains {id}, but IDs >= 255 are not yet \
+                     supported"
+                );
+            }
+            ids.clone()
+        }
+        None => (0..cpus).collect(),
+    };
 
     let (sockets, has_smt) = match config.main.cpu_topology.as_str() {
         "single_socket" => (1, true),
@@ -1209,11 +1247,11 @@ fn setup_instance(
     }
 
     slog::info!(log, "Creating VM with {} vCPUs, {} lowmem, {} highmem",
-        cpus, lowmem, highmem;);
+        cpus, lowmem, highmem; "vcpu_ids" => %VcpuIds(&vcpu_ids));
     let machine = build_machine(
         log,
         vm_name,
-        cpus,
+        &vcpu_ids,
         lowmem,
         highmem,
         use_reservoir,
@@ -1582,7 +1620,7 @@ fn setup_instance(
 
     let acpi_entries = generate_acpi_tables(
         config.main.acpi_variant,
-        cpus,
+        &machine.apic_ids(),
         lowmem,
         &guard.inventory,
         &device_metadata,
@@ -1633,15 +1671,22 @@ fn setup_instance(
     }
     let cpus_per_socket = cpus / sockets;
 
+    let max_vcpuid = machine.max_vcpu_id();
     for vcpu in machine.vcpus() {
-        let vcpu_profile = propolis::cpuid::Specializer::new(
+        let mut specializer = propolis::cpuid::Specializer::new(
             std::num::NonZeroU16::new(cpus_per_socket).unwrap(),
         )
         .with_vcpuid(vcpu.id)
         .clear_cpu_topo(cpuid::TopoKind::iter())
-        .with_cpu_topo(has_smt, cpuid::TopoKind::supported())
-        .execute(base_profile.clone())
-        .context("failed to specialize cpuid profile")?;
+        .with_cpu_topo(has_smt, cpuid::TopoKind::supported());
+        // Sparse vCPU IDs are only meaningful within a single package, where
+        // the topology must cover the whole range of APIC IDs.
+        if cpus_per_socket == cpus {
+            specializer = specializer.with_max_vcpuid(max_vcpuid);
+        }
+        let vcpu_profile = specializer
+            .execute(base_profile.clone())
+            .context("failed to specialize cpuid profile")?;
 
         vcpu.set_cpuid(vcpu_profile)?;
         vcpu.set_default_capabs()?;
