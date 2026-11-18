@@ -445,7 +445,7 @@ mod test {
             cpus: 4,
             memory_mb: 512,
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-            guest_hv_interface: GuestHypervisorInterface::Bhyve,
+            guest_hv_interface: GuestHypervisorInterface::default(),
             acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
             topology: VmTopology::new(
                 4,
@@ -573,7 +573,7 @@ mod test {
             cpus,
             memory_mb: 512,
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-            guest_hv_interface: GuestHypervisorInterface::Bhyve,
+            guest_hv_interface: GuestHypervisorInterface::default(),
             // Providing CPUID entries also keeps this from querying bhyve for
             // defaults, so these tests can run without a VMM.
             cpuid: Some(Cpuid { entries, vendor: CpuidVendor::Amd }),

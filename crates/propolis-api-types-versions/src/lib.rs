@@ -33,6 +33,8 @@ mod impls;
 pub mod latest;
 #[path = "initial/mod.rs"]
 pub mod v1;
+#[path = "ext_msi_dest_id/mod.rs"]
+pub mod v10;
 #[path = "programmable_smbios/mod.rs"]
 pub mod v2;
 #[path = "add_vsock/mod.rs"]
