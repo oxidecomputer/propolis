@@ -88,9 +88,9 @@ pub(crate) fn v6_to_spec_builder(
     Ok(api_spec_v9::v9_to_spec_builder(v9_spec)?)
 }
 
-// pub(crate) as the next version (v9) still uses
-// `v6::instance_spec::Component`, so this conversion is applicable in that
-// module as well.
+// pub(crate) as later versions (v9, v10) still use
+// `v6::instance_spec::Component`, so this conversion is applicable in those
+// modules as well.
 pub(crate) fn amend_component(
     id: &SpecKey,
     to_amend: &mut v6::instance_spec::Component,
@@ -177,7 +177,7 @@ mod test {
                 cpus: 4,
                 memory_mb: 512,
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-                guest_hv_interface: GuestHypervisorInterface::Bhyve,
+                guest_hv_interface: GuestHypervisorInterface::default(),
                 // Providing *any* CPUID settings keeps Propolis from querying
                 // bhyve for defaults to use instead, which requires .. byhve
                 // *and* VMM access. Provide a (useless) empty CPUID set so this
@@ -226,7 +226,8 @@ mod test {
                 .unwrap()
                 .finish();
 
-        let v9_spec = v9::instance_spec::InstanceSpec::from(spec.clone());
+        let v9_spec = v9::instance_spec::InstanceSpec::try_from(spec.clone())
+            .expect("can convert v6-conformant spec to v9");
         let v6_comp: v6::instance_spec::Component = disk_comp.clone();
         assert_eq!(v9_spec.components.get(&nvme_device_id), Some(&v6_comp));
 

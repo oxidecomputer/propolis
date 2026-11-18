@@ -72,6 +72,7 @@ use propolis_api_types::instance_spec::components::{
 
 pub(crate) mod api_spec_latest;
 pub(crate) mod api_spec_v1;
+pub(crate) mod api_spec_v10;
 pub(crate) mod api_spec_v2;
 pub(crate) mod api_spec_v3;
 pub(crate) mod api_spec_v6;
@@ -133,7 +134,7 @@ impl TryFrom<InstanceSpec> for Spec {
     type Error = ApiSpecError;
 
     fn try_from(value: InstanceSpec) -> Result<Self, Self::Error> {
-        Ok(api_spec_v9::v9_to_spec_builder(value)?.finish())
+        Ok(api_spec_v10::v10_to_spec_builder(value)?.finish())
     }
 }
 
