@@ -1627,7 +1627,7 @@ impl MachineInitializer<'_> {
         let topo = self.spec.board.topology;
         info!(self.log, "specializing CPUID for topology"; "topology" => ?topo);
 
-        for vcpu in self.machine.vcpus.iter() {
+        for vcpu in self.machine.vcpus() {
             // Report that the guest is running on bhyve.
             //
             // The CPUID set in the spec is not allowed to contain any leaves in
