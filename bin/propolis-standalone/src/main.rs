@@ -991,6 +991,7 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
     let core_count = if params.has_smt { num_cpus / 2 } else { num_cpus };
 
     let mut smb_type4 = smbios::table::Type4 {
+        socket_designation: "CPU 0".try_into().unwrap(),
         proc_type: type4::ProcType::Central,
         proc_family,
         proc_manufacturer,

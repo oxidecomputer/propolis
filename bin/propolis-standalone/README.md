@@ -32,6 +32,11 @@ memory = 1024
 # bootrom/guest. (default: 0..cpus)
 # vcpu_ids = [0, 1, 256, 257]
 
+# vCPU topology the guest sees via CPUID topology leaves and SMBIOS tables:
+# "single_socket" (one socket of SMT pairs) or "legacy_single_thread_sockets"
+# (vCPU-many single-thread sockets). (default: "single_socket")
+# cpu_topology = "legacy_single_thread_sockets"
+
 [block_dev.alpine_iso]
 type = "file"
 path = "/path/to/alpine-extended-3.12.0-x86_64.iso"
