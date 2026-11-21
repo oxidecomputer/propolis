@@ -343,22 +343,17 @@ impl Specializer {
                         // a CPUID leaf 1?
                         continue;
                     };
-                    // bits 23:16 contain max IDs for logical CPUs in package
-                    // TODO: what is in this leaf when `num_vcpu` saturates u8?
-                    let logical_procs: u8 =
-                        self.num_vcpu.get().try_into().map_err(|_| {
-                            SpecializeError::IncompatibleTopology {
-                                leaf: 1,
-                                value: self.num_vcpu.get() as u32,
-                                why: Some(
-                                    "Don't know how to set CPUID leaf 1 \
-                                     processor count if there are more than \
-                                     254 threads!",
-                                ),
-                            }
-                        })?;
-                    ent.ebx &= !0xff0000;
-                    ent.ebx |= u32::from(logical_procs) << 16;
+                    const LEAF1_EDX_HTT: u32 = 1 << 28;
+                    const LEAF1_EBX_LPROC_MASK: u32 = 0xff << 16;
+
+                    // EDX.HTT[28] must be set to indicate EBX[23:16] is valid
+                    // (regardless of SMT).
+                    ent.edx |= LEAF1_EDX_HTT;
+                    // EBX[23:16] - Maximum number of addressable IDs for logical
+                    // CPUs in this package, covering the span of their APIC IDs
+                    // (saturated to 255).
+                    ent.ebx &= !LEAF1_EBX_LPROC_MASK;
+                    ent.ebx |= apic_id_span.min(0xff) << 16;
                 }
                 TopoKind::Std4 => {
                     // Leaf 4 is reserved by AMD, but Intel includes some
@@ -832,7 +827,10 @@ mod test {
         let (_, cache_kind) = cache_leaf(vendor);
         let mut spec = Specializer::new(NonZeroU16::new(num_vcpu).unwrap())
             .with_vcpuid(id)
-            .with_cpu_topo(has_smt, [TopoKind::StdB, cache_kind].into_iter());
+            .with_cpu_topo(
+                has_smt,
+                [TopoKind::Std1, TopoKind::StdB, cache_kind].into_iter(),
+            );
         if let Some(max) = max_vcpuid {
             spec = spec.with_max_vcpuid(max);
         }
@@ -957,6 +955,29 @@ mod test {
                     assert_eq!(smt.ebx, threads);
                     assert_eq!((smt.ecx >> 8) & 0xff, 1);
                     assert_eq!(smt.edx, id as u32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn leaf_1_logical_processor_count() {
+        // (num_vcpu, max_vcpuid, expected EBX[23:16])
+        let cases = [
+            (1, None, 1),
+            (4, None, 4),
+            (4, Some(129), 130),
+            (4, Some(257), 0xff),
+        ];
+        for vendor in VENDORS {
+            for (num_vcpu, max_vcpuid, count) in cases {
+                for has_smt in [true, false] {
+                    let set = specialize_smt(
+                        vendor, num_vcpu, has_smt, max_vcpuid, 0,
+                    );
+                    let leaf1 = set.get(CpuidIdent::leaf(1)).unwrap();
+                    assert_ne!(leaf1.edx & (1 << 28), 0, "HTT must be set");
+                    assert_eq!((leaf1.ebx >> 16) & 0xff, count);
                 }
             }
         }
