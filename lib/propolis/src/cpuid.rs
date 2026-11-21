@@ -471,40 +471,25 @@ impl Specializer {
                         return Err(SpecializeError::MissingVcpuId);
                     };
 
-                    if self.has_smt {
-                        set.insert(
-                            CpuidIdent::subleaf(leaf, 0),
-                            CpuidValues {
-                                eax: 0x1,
-                                ebx: 0x2,
-                                ecx: 0x100,
-                                edx: vcpuid,
-                            },
-                        )?;
-                    } else {
-                        // We notionally want to insert a leaf like
-                        // CpuidValues {
-                        //     eax: 0x0,
-                        //     ebx: 0x1,
-                        //     ecx: 0x100,
-                        //     edx: vcpuid,
-                        // }
-                        // here, but EAX=0 implies the leaf is invalid, rather
-                        // than the desired "shift x2APIC ID right by 0 to get
-                        // to the topology ID of processor cores"
-                        //
-                        // The question here is: what does this leaf look like
-                        // with hyperthreading disabled? Does this leaf return 0
-                        // in EAX implying that it is invalid, or is it 1, with
-                        // x2APIC IDs skipping every other entry for the
-                        // disabled SMT siblings? Whatever hardware does here is
-                        // least likely to surprise guest OSes.
-                        return Err(SpecializeError::IncompatibleTopology {
-                            leaf,
-                            value: num_vcpu,
-                            why: Some("Leaf B.0 would have EAX=0"),
-                        });
-                    }
+                    // Subleaf 0 is the "Logical Processor" (thread) level:
+                    // EAX indicates the number of bits in an APIC ID shared
+                    // by threads on the same core and EBX, the number of
+                    // threads per core.
+                    //
+                    // Without SMT, there's one thread per core and nothing
+                    // to shift off.
+                    let (smt_shift, threads_per_core) =
+                        if self.has_smt { (1, 2) } else { (0, 1) };
+                    set.insert(
+                        CpuidIdent::subleaf(leaf, 0),
+                        CpuidValues {
+                            eax: smt_shift,
+                            ebx: threads_per_core,
+                            ecx: 0x100,
+                            edx: vcpuid,
+                        },
+                    )?;
+
                     // TODO: Not wholly clear if we should just set this to
                     // `ceil(log2(num_vcpu))` (which should guarantee that the
                     // VM is conceptually one socket) or set this to 7 or 8 like
@@ -834,10 +819,20 @@ mod test {
         max_vcpuid: Option<i32>,
         id: i32,
     ) -> CpuidSet {
+        specialize_smt(vendor, num_vcpu, true, max_vcpuid, id)
+    }
+
+    fn specialize_smt(
+        vendor: CpuidVendor,
+        num_vcpu: u16,
+        has_smt: bool,
+        max_vcpuid: Option<i32>,
+        id: i32,
+    ) -> CpuidSet {
         let (_, cache_kind) = cache_leaf(vendor);
         let mut spec = Specializer::new(NonZeroU16::new(num_vcpu).unwrap())
             .with_vcpuid(id)
-            .with_cpu_topo(true, [TopoKind::StdB, cache_kind].into_iter());
+            .with_cpu_topo(has_smt, [TopoKind::StdB, cache_kind].into_iter());
         if let Some(max) = max_vcpuid {
             spec = spec.with_max_vcpuid(max);
         }
@@ -947,6 +942,22 @@ mod test {
                     id as u32 >> 16_u32.ilog2(),
                     "{vendor} vCPU {id}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn leaf_b_smt_level() {
+        for vendor in VENDORS {
+            for (has_smt, shift, threads) in [(true, 1, 2), (false, 0, 1)] {
+                for id in [0, 1, 256, 257] {
+                    let set = specialize_smt(vendor, 4, has_smt, Some(257), id);
+                    let smt = set.get(CpuidIdent::subleaf(0xb, 0)).unwrap();
+                    assert_eq!(smt.eax, shift);
+                    assert_eq!(smt.ebx, threads);
+                    assert_eq!((smt.ecx >> 8) & 0xff, 1);
+                    assert_eq!(smt.edx, id as u32);
+                }
             }
         }
     }
