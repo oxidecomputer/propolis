@@ -9,6 +9,15 @@ use crate::intr_pins::IntrPin;
 
 pub mod i440fx;
 
+#[derive(Debug, Error)]
+pub enum ChipsetError {
+    #[error(transparent)]
+    PciTopologyError(#[from] PciTopologyError),
+
+    #[error(transparent)]
+    OrGateError(#[from] OrGateError),
+}
+
 pub trait Chipset: Send + Sync {
     fn pci_attach(
         &self,
