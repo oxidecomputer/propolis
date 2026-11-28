@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use strum::IntoEnumIterator;
+
 use super::bar::BarDefine;
-use super::{BarN, BusLocation, Endpoint, LintrCfg};
+use super::topology::{LogicalBusId, PciTopologyError};
+use super::{BarN, Bdf, BusLocation, Endpoint, LintrCfg};
 use crate::accessors::*;
 use crate::common::RWOp;
 use crate::mmio::{MmioBus, MmioFn};
@@ -19,6 +22,7 @@ pub struct Bus {
 
 impl Bus {
     pub fn new(
+        bus_id: LogicalBusId,
         pio: &Arc<PioBus>,
         mmio: &Arc<MmioBus>,
         acc_mem: MemAccessor,
@@ -26,7 +30,7 @@ impl Bus {
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner::new(
-                pio, mmio, acc_mem, acc_msi,
+                bus_id, pio, mmio, acc_mem, acc_msi,
             ))),
         }
     }
@@ -36,10 +40,10 @@ impl Bus {
         location: BusLocation,
         dev: Arc<dyn Endpoint>,
         lintr_cfg: Option<LintrCfg>,
-    ) {
+    ) -> Result<(), PciTopologyError> {
         let mut inner = self.inner.lock().unwrap();
         let (slot_state, acc_msi, acc_mem) =
-            inner.attach(location, dev.clone());
+            inner.attach(location, dev.clone())?;
 
         let attached = Attachment {
             inner: Arc::downgrade(&self.inner),
@@ -50,6 +54,26 @@ impl Bus {
             acc_mem,
         };
         dev.attach(attached);
+        Ok(())
+    }
+
+    pub fn detach(
+        &self,
+        location: BusLocation,
+    ) -> Result<Option<Arc<dyn Endpoint>>, PciTopologyError> {
+        let Some(dev) = self.inner.lock().unwrap().detach(location)? else {
+            return Ok(None);
+        };
+
+        // Detach device without holding a lock to inner. The device receives a
+        // weak reference to inner on attach, so it could attempt to lock it on
+        // detach.
+        dev.detach();
+        Ok(Some(dev))
+    }
+
+    pub fn is_hotpluggable(&self, location: BusLocation) -> bool {
+        self.inner.lock().unwrap().is_hotpluggable(location)
     }
 
     pub fn device_at(
@@ -93,9 +117,14 @@ impl Attachment {
     }
 }
 
-#[derive(Default)]
 struct SlotState {
     is_multifunc: AtomicBool,
+    is_hotpluggable: AtomicBool,
+}
+impl Default for SlotState {
+    fn default() -> Self {
+        Self { is_multifunc: false.into(), is_hotpluggable: true.into() }
+    }
 }
 
 const SLOTS_PER_BUS: usize = 32;
@@ -114,16 +143,27 @@ impl Slot {
     ) -> Arc<SlotState> {
         let _old = self.funcs[location.func.get() as usize].replace(dev);
 
-        // XXX be strict for now
-        assert!(matches!(_old, None));
+        // Validated at call site.
+        debug_assert!(matches!(_old, None));
 
         // Keep multi-func state updated
-        if !self.state.is_multifunc.load(Ordering::Acquire) {
-            if self.funcs.iter().filter(|x| x.is_some()).count() > 1 {
-                self.state.is_multifunc.store(true, Ordering::Release);
-            }
-        }
+        self.update_state();
         self.state.clone()
+    }
+
+    fn detach(&mut self, location: BusLocation) -> Option<Arc<dyn Endpoint>> {
+        let dev = self.funcs[location.func.get() as usize].take();
+        self.update_state();
+        dev
+    }
+
+    fn is_hotpluggable(&self) -> bool {
+        self.state.is_hotpluggable.load(Ordering::Acquire)
+    }
+
+    fn update_state(&mut self) {
+        let is_multifunc = self.funcs.iter().flatten().count() > 1;
+        self.state.is_multifunc.store(is_multifunc, Ordering::Release);
     }
 }
 
@@ -134,6 +174,7 @@ struct BarState {
 }
 
 struct Inner {
+    bus_id: LogicalBusId,
     slots: [Slot; SLOTS_PER_BUS],
     bar_state: BTreeMap<(BusLocation, BarN), BarState>,
     bus_pio: Weak<PioBus>,
@@ -144,12 +185,14 @@ struct Inner {
 }
 impl Inner {
     fn new(
+        bus_id: LogicalBusId,
         pio: &Arc<PioBus>,
         mmio: &Arc<MmioBus>,
         acc_mem: MemAccessor,
         acc_msi: MsiAccessor,
     ) -> Self {
         Self {
+            bus_id,
             slots: Default::default(),
             bar_state: BTreeMap::new(),
             bus_pio: Arc::downgrade(pio),
@@ -165,24 +208,58 @@ impl Inner {
             .clone();
         res
     }
+    fn bdf(&self, location: BusLocation) -> Bdf {
+        Bdf { bus: self.bus_id.into(), location }
+    }
     fn attach(
         &mut self,
         location: BusLocation,
         dev: Arc<dyn Endpoint>,
-    ) -> (Arc<SlotState>, MsiAccessor, MemAccessor) {
-        let slot_state =
-            self.slots[location.dev.get() as usize].attach(location, dev);
+    ) -> Result<(Arc<SlotState>, MsiAccessor, MemAccessor), PciTopologyError>
+    {
+        let devnum = location.dev.get() as usize;
+        let fnnum = location.func.get() as usize;
+        let slot = &mut self.slots[devnum];
 
-        let acc_name = format!(
-            "PCI dev:{} func:{}",
-            location.dev.get(),
-            location.func.get()
-        );
-        (
+        if slot.funcs[fnnum].is_some() {
+            return Err(PciTopologyError::DeviceAlreadyAttached(Bdf {
+                bus: self.bus_id.into(),
+                location,
+            }));
+        }
+
+        let slot_state = slot.attach(location, dev);
+
+        let acc_name = format!("PCI dev:{devnum} func:{fnnum}");
+        Ok((
             slot_state,
             self.acc_msi.child(Some(acc_name.clone())),
             self.acc_mem.child(Some(acc_name)),
-        )
+        ))
+    }
+    fn detach(
+        &mut self,
+        location: BusLocation,
+    ) -> Result<Option<Arc<dyn Endpoint>>, PciTopologyError> {
+        if !self.is_hotpluggable(location) {
+            return Err(PciTopologyError::DeviceNotHotUnpluggable(
+                self.bdf(location),
+            ));
+        }
+
+        for n in BarN::iter() {
+            self.bar_unregister(location, n);
+        }
+
+        let dev = self.slots[location.dev.get() as usize].detach(location);
+        Ok(dev)
+    }
+    fn is_hotpluggable(&self, location: BusLocation) -> bool {
+        let slot = &self.slots[location.dev.get() as usize];
+        match slot.funcs[location.func.get() as usize].clone() {
+            Some(dev) => dev.is_hotpluggable(),
+            None => slot.is_hotpluggable(),
+        }
     }
     fn bar_register(
         &mut self,
@@ -191,7 +268,7 @@ impl Inner {
         def: BarDefine,
         value: u64,
     ) {
-        let dev = self.device_at(location).unwrap();
+        let Some(dev) = self.device_at(location) else { return };
 
         let live = match def {
             BarDefine::Pio(sz) => {
@@ -261,16 +338,25 @@ mod test {
     #[derive(Default)]
     struct TestDev {
         inner: Mutex<Option<Attachment>>,
+        is_hotpluggable: bool,
     }
     impl Endpoint for TestDev {
         fn attach(&self, attachment: Attachment) {
             let mut attach = self.inner.lock().unwrap();
             attach.replace(attachment);
         }
+        fn is_hotpluggable(&self) -> bool {
+            self.is_hotpluggable
+        }
         fn cfg_rw(&self, _op: RWOp) {}
         fn bar_rw(&self, _bar: BarN, _rwo: RWOp) {}
     }
     impl TestDev {
+        fn new_hotpluggable() -> Self {
+            let mut dev = TestDev::default();
+            dev.is_hotpluggable = true;
+            dev
+        }
         fn check_multifunc(&self) -> Option<bool> {
             self.inner.lock().unwrap().as_ref().map(Attachment::is_multifunc)
         }
@@ -306,14 +392,16 @@ mod test {
             BusLocation::new(0, 0).unwrap(),
             Arc::clone(&first) as Arc<dyn Endpoint>,
             None,
-        );
+        )
+        .unwrap();
         assert_eq!(first.check_multifunc(), Some(false));
 
         bus.attach(
             BusLocation::new(1, 0).unwrap(),
             Arc::clone(&other_slot) as Arc<dyn Endpoint>,
             None,
-        );
+        )
+        .unwrap();
         assert_eq!(first.check_multifunc(), Some(false));
         assert_eq!(other_slot.check_multifunc(), Some(false));
 
@@ -321,9 +409,36 @@ mod test {
             BusLocation::new(0, 1).unwrap(),
             Arc::clone(&same_slot) as Arc<dyn Endpoint>,
             None,
-        );
+        )
+        .unwrap();
         assert_eq!(first.check_multifunc(), Some(true));
         assert_eq!(same_slot.check_multifunc(), Some(true));
         assert_eq!(other_slot.check_multifunc(), Some(false));
+    }
+
+    #[test]
+    fn is_hotpluggable() {
+        let scaffold = Scaffold::new();
+        let bus = scaffold.create_bus();
+
+        let hotpluggable = Arc::new(TestDev::new_hotpluggable());
+        let not_hotpluggable = Arc::new(TestDev::default());
+        bus.attach(
+            BusLocation::new(0, 0).unwrap(),
+            Arc::clone(&hotpluggable) as Arc<dyn Endpoint>,
+            None,
+        )
+        .unwrap();
+        bus.attach(
+            BusLocation::new(1, 0).unwrap(),
+            Arc::clone(&not_hotpluggable) as Arc<dyn Endpoint>,
+            None,
+        )
+        .unwrap();
+
+        assert!(bus.is_hotpluggable(BusLocation::new(0, 0).unwrap()));
+        assert!(!bus.is_hotpluggable(BusLocation::new(1, 0).unwrap()));
+        // Empty slots are hotpluggable.
+        assert!(bus.is_hotpluggable(BusLocation::new(2, 0).unwrap()));
     }
 }

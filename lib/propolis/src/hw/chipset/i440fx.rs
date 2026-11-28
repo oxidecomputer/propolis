@@ -9,7 +9,7 @@ use crate::common::*;
 use crate::hw::bhyve::{
     BhyveAtPic, BhyveAtPit, BhyveIoApic, BhyvePmTimer, BhyveRtc,
 };
-use crate::hw::chipset::Chipset;
+use crate::hw::chipset::{Chipset, ChipsetError};
 use crate::hw::ibmpc;
 use crate::hw::ids::pci::{
     PIIX3_ISA_DEV_ID, PIIX3_ISA_SUB_DEV_ID, PIIX4_HB_DEV_ID,
@@ -20,9 +20,7 @@ use crate::hw::pci::topology::{LogicalBusId, RoutedBusId};
 use crate::hw::pci::{
     self, Bdf, INTxPinID, LintrCfg, PcieCfgDecoder, PioCfgDecoder,
 };
-use crate::intr_pins::{
-    IntrPin, LegacyPIC, LegacyPin, NoOpPin, OrGate, OrGateError,
-};
+use crate::intr_pins::{IntrPin, LegacyPIC, LegacyPin, NoOpPin, OrGate};
 use crate::lifecycle;
 use crate::migrate::*;
 use crate::mmio::MmioFn;
@@ -126,9 +124,10 @@ impl IrqConfig {
         assert!(idx <= 3);
         self.lnk_pins[idx].reassign(irq.and_then(|i| self.pic.pin_handle(i)));
     }
-    fn intr_pin(&self, idx: usize) -> Result<Arc<dyn IntrPin>, OrGateError> {
+    fn intr_pin(&self, idx: usize) -> Result<Arc<dyn IntrPin>, ChipsetError> {
         assert!(idx <= 3);
-        self.lnk_gates[idx].new_input()
+        let pin = self.lnk_gates[idx].new_input()?;
+        Ok(pin)
     }
 }
 
@@ -299,15 +298,29 @@ impl Chipset for I440FxHostBridge {
         bdf: Bdf,
         dev: Arc<dyn pci::Endpoint>,
         lintr_cfg: Option<LintrCfg>,
-    ) {
-        self.pci_topology
-            .pci_attach(
-                LogicalBusId(bdf.bus.get()),
-                bdf.location,
-                dev,
-                lintr_cfg,
-            )
-            .unwrap();
+    ) -> Result<(), ChipsetError> {
+        self.pci_topology.pci_attach(
+            LogicalBusId(bdf.bus.get()),
+            bdf.location,
+            dev,
+            lintr_cfg,
+        )?;
+        Ok(())
+    }
+    fn pci_detach(
+        &self,
+        bdf: Bdf,
+    ) -> Result<Option<Arc<dyn pci::Endpoint>>, ChipsetError> {
+        let dev = self
+            .pci_topology
+            .pci_detach(LogicalBusId(bdf.bus.get()), bdf.location)?;
+        Ok(dev)
+    }
+    fn pci_bdf_is_hotpluggable(&self, bdf: Bdf) -> Result<bool, ChipsetError> {
+        let is_hotpluggable = self
+            .pci_topology
+            .is_hotpluggable(LogicalBusId(bdf.bus.get()), bdf.location)?;
+        Ok(is_hotpluggable)
     }
     fn power_pin(&self) -> Arc<dyn IntrPin> {
         self.pin_power.clone()
@@ -441,9 +454,12 @@ impl Piix3Lpc {
         }
     }
 
-    pub fn route_lintr(&self, bdf: Bdf) -> Option<LintrCfg> {
+    pub fn route_lintr(
+        &self,
+        bdf: Bdf,
+    ) -> Result<Option<LintrCfg>, ChipsetError> {
         if bdf.bus.get() != 0 {
-            return None;
+            return Ok(None);
         }
         let intx_pin = match (bdf.location.func.get() + 1) % 4 {
             0 => INTxPinID::IntA,
@@ -454,8 +470,8 @@ impl Piix3Lpc {
         };
         // D->A->B->C starting at 0:0.0
         let pin_route = (bdf.location.dev.get() + intx_pin as u8 + 2) % 4;
-        let pin = self.irq_config.intr_pin(pin_route as usize).ok()?;
-        Some((intx_pin, pin))
+        let pin = self.irq_config.intr_pin(pin_route as usize)?;
+        Ok(Some((intx_pin, pin)))
     }
 
     pub fn irq_pin(&self, irq: u8) -> Option<Box<dyn IntrPin>> {
@@ -1146,7 +1162,7 @@ mod test {
     fn setup_attach(scaffold: &Scaffold, dev: Arc<dyn Endpoint>) -> pci::Bus {
         let bus = scaffold.create_bus();
         // just attach at slot 0 func 0
-        bus.attach(pci::BusLocation::new(0, 0).unwrap(), dev, None);
+        bus.attach(pci::BusLocation::new(0, 0).unwrap(), dev, None).unwrap();
         bus
     }
 

@@ -595,6 +595,7 @@ impl PciVirtioViona {
             msix_count,
             virtio::DeviceId::Network,
             VIRTIO_NET_CFG_SIZE,
+            false,
         );
 
         let dev_features = hdl.get_avail_features()?;
@@ -2081,13 +2082,13 @@ mod test {
         let viona_dev = PciVirtioViona::new(vnic_name, &machine.hdl, None)
             .expect("can create test vnic");
 
-        chipset_hb.pci_attach(i440fx::DEFAULT_HB_BDF, chipset_hb.clone(), None);
+        chipset_hb
+            .pci_attach(i440fx::DEFAULT_HB_BDF, chipset_hb.clone(), None)
+            .unwrap();
         chipset_hb.attach(&machine);
-        chipset_hb.pci_attach(
-            Bdf::new_unchecked(0, 8, 0),
-            viona_dev.clone(),
-            None,
-        );
+        chipset_hb
+            .pci_attach(Bdf::new_unchecked(0, 8, 0), viona_dev.clone(), None)
+            .unwrap();
 
         TestCtx {
             machine,

@@ -203,6 +203,7 @@ impl PciVirtioSock {
             msix_count,
             virtio::DeviceId::Socket,
             VIRTIO_VSOCK_CFG_SIZE,
+            false,
         );
 
         let vvq = VsockVq::new(

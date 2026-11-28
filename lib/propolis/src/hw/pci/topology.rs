@@ -13,7 +13,7 @@ use crate::hw::ids;
 use crate::vmm::Machine;
 
 use super::bridge::Bridge;
-use super::{Bdf, Bus, BusLocation, Endpoint, LintrCfg};
+use super::{Bdf, Bus, BusLocation, BusNum, Endpoint, LintrCfg};
 
 use thiserror::Error;
 
@@ -21,6 +21,12 @@ use thiserror::Error;
 /// is stable irrespective of the way the topology's bridges are configured.
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
 pub struct LogicalBusId(pub u8);
+
+impl Into<BusNum> for LogicalBusId {
+    fn into(self) -> BusNum {
+        BusNum(self.0)
+    }
+}
 
 /// A "routing" identifier for a bus in the topology. The topology considers
 /// bridge configurations when deciding what bus will receive messages directed
@@ -42,6 +48,9 @@ pub enum PciTopologyError {
 
     #[error("A PCI device was already attached at {0:?}")]
     DeviceAlreadyAttached(Bdf),
+
+    #[error("PCI device {0:?} is not hot-unpluggable")]
+    DeviceNotHotUnpluggable(Bdf),
 }
 
 impl From<PciTopologyError> for IoError {
@@ -60,6 +69,10 @@ impl From<PciTopologyError> for IoError {
                 ErrorKind::AlreadyExists,
                 format!("Device at {} already attached", bdf),
             ),
+            DeviceNotHotUnpluggable(bdf) => IoError::new(
+                ErrorKind::InvalidInput,
+                format!("PCI device {} is not hot-unpluggable", bdf),
+            ),
         }
     }
 }
@@ -76,7 +89,8 @@ impl Topology {
     ///
     /// # Errors
     ///
-    /// Fails if the logical bus is not present in the topology.
+    /// Fails if the logical bus is not present in the topology or if the
+    /// location is already occupied.
     pub fn pci_attach(
         &self,
         bus: LogicalBusId,
@@ -84,13 +98,39 @@ impl Topology {
         dev: Arc<dyn Endpoint>,
         lintr_cfg: Option<LintrCfg>,
     ) -> Result<(), PciTopologyError> {
-        if let Some(bus_index) = self.logical_buses.get(&bus) {
-            let bus = &self.buses[bus_index.0];
-            bus.attach(location, dev, lintr_cfg);
-            Ok(())
-        } else {
-            Err(PciTopologyError::LogicalBusNotFound(bus))
-        }
+        self.bus(bus)?.attach(location, dev, lintr_cfg)?;
+        Ok(())
+    }
+
+    /// Detaches a device from a logical bus in this topology. Returns `None`
+    /// if there was no device at the given bus location or the device that was
+    /// detached as a `Some(Arc<dyn Endpoint>)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the logical bus is not present in the topology or if the
+    /// device is not hotpluggable.
+    pub fn pci_detach(
+        &self,
+        bus: LogicalBusId,
+        location: BusLocation,
+    ) -> Result<Option<Arc<dyn Endpoint>>, PciTopologyError> {
+        self.bus(bus)?.detach(location)
+    }
+
+    /// Returns `true` if the bus location is hotpluggable. Hotpluggable
+    /// locations have a hotpluggable device or they are an empty hotpluggable
+    /// slot.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the logical bus is not present in the topology.
+    pub fn is_hotpluggable(
+        &self,
+        bus: LogicalBusId,
+        location: BusLocation,
+    ) -> Result<bool, PciTopologyError> {
+        Ok(self.bus(bus)?.is_hotpluggable(location))
     }
 
     /// Issues a configuration space I/O to a device at the supplied location.
@@ -148,6 +188,13 @@ impl Topology {
             let _old = guard.routed_buses.remove(&routed_id);
             assert!(_old.is_some());
         }
+    }
+
+    fn bus(&self, bus: LogicalBusId) -> Result<&Bus, PciTopologyError> {
+        self.logical_buses
+            .get(&bus)
+            .map(|idx| &self.buses[idx.0])
+            .ok_or(PciTopologyError::LogicalBusNotFound(bus))
     }
 
     #[cfg(test)]
@@ -279,6 +326,7 @@ impl Builder {
 
         // Bus 0 is always present and always routes to itself.
         buses.push(Bus::new(
+            LogicalBusId(0),
             pio_bus,
             mmio_bus,
             machine.acc_mem.child(Some("PCI bus 0".to_string())),
@@ -289,12 +337,11 @@ impl Builder {
 
         for bridge in &self.bridges {
             let idx = buses.len();
-            logical_buses.insert(
-                LogicalBusId(bridge.downstream_bus_id.0),
-                BusIndex(idx),
-            );
+            let bus_id = LogicalBusId(bridge.downstream_bus_id.0);
+            logical_buses.insert(bus_id, BusIndex(idx));
             // TODO: wire up accessors to mirror actual bus topology
             buses.push(Bus::new(
+                bus_id,
                 &pio_bus,
                 &mmio_bus,
                 machine.acc_mem.child(Some(format!("PCI bus {idx}"))),

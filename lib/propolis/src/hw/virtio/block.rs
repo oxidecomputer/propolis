@@ -36,7 +36,7 @@ pub struct PciVirtioBlock {
     pub block_attach: block::DeviceAttachment,
 }
 impl PciVirtioBlock {
-    pub fn new(queue_size: u16) -> Arc<Self> {
+    pub fn new(queue_size: u16, is_hotpluggable: bool) -> Arc<Self> {
         let queues = VirtQueues::new(&[queue_size.try_into().unwrap()]);
         // virtio-block only needs two MSI-X entries for its interrupt needs:
         // - device config changes
@@ -48,6 +48,7 @@ impl PciVirtioBlock {
             msix_count,
             virtio::DeviceId::Block,
             VIRTIO_BLK_CFG_SIZE,
+            is_hotpluggable,
         );
 
         let block_attach = block::DeviceAttachment::new(

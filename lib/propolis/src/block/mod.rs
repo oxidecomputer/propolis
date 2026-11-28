@@ -335,6 +335,16 @@ pub trait Backend: Send + Sync + 'static {
 
     /// TODO: good comment here explaining the downcasting
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// Returns `true` if the backend allows devices backed by this backend to
+    /// be attached or detached while the instance is running (hotplugged).
+    ///
+    /// Note that this value only relates to the hotplug capability of the
+    /// backend itself. The device and the slot the device is attached to must
+    /// also support hotplugging.
+    fn is_hotpluggable(&self) -> bool {
+        false
+    }
 }
 
 /// Consumer of per-[Request] metrics

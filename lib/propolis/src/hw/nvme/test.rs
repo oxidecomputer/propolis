@@ -3,9 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::block::{self, Backend, BackendOpts, Device, InMemoryBackend};
-use crate::hw::pci::{test::Scaffold, Bus, BusLocation, Endpoint};
+use crate::hw::pci::{
+    test::Scaffold, topology::PciTopologyError, Bus, BusLocation, Endpoint,
+};
 use crate::migrate::test::MigrationDriver;
 use std::num::NonZeroUsize;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::hw::nvme::{
@@ -23,6 +26,36 @@ use slog::{Discard, Logger};
 
 const MB: usize = 1024 * 1024;
 
+/// Parse CLI arguments passed to `cargo test`.
+///
+/// # Examples
+///
+/// ```
+/// cargo test -p propolis --lib propolis -- hw::nvme::test::fuzzy -- --seed=9287132928304279568
+/// ```
+///
+#[derive(Debug, Default)]
+struct TestArgs {
+    seed: Option<u64>,
+}
+impl TestArgs {
+    fn parse() -> TestArgs {
+        let mut args = TestArgs::default();
+        for arg in std::env::args() {
+            match arg {
+                arg if arg.starts_with("--seed") => {
+                    args.seed = arg
+                        .split("=")
+                        .nth(1)
+                        .and_then(|s| u64::from_str(s).ok());
+                }
+                _ => {}
+            }
+        }
+        args
+    }
+}
+
 /// A test harness and primitive driver for some kinds of fuzz testing of
 /// `PciNvme`.
 ///
@@ -33,13 +66,14 @@ const MB: usize = 1024 * 1024;
 /// * Reads from or writes to the PCI BAR (maybe concurrent!)
 /// * Writes to admin or I/O submission queues (also concurrent!)
 /// * Device resets (downstream of VM reboot, typically)
+/// * Device hotplug
 /// * Bonus: VM migration
 ///
 /// `FuzzCtx` intends to bundle state to support and operate `PciNvme`, without
 /// imposing on possible tests. Tests will probably find it useful to maintain a
 /// state machine where operations on `FuzzCtx` transition between states and
 /// allowable successor states. One hope is for `FuzzCtx` and corresponding test
-/// state machine to adaptable to `cargo-fuzz`, even with the limitations of
+/// state machine to be adaptable to `cargo-fuzz`, even with the limitations of
 /// coverage-guided fuzzing.
 ///
 /// `FuzzCtx` is too high-level for some tests. Because it manages shared state
@@ -48,7 +82,9 @@ const MB: usize = 1024 * 1024;
 /// locks the inner `NvmeCtrl` to do the reset, for administrative options it is
 /// effectively serialized anyway.)
 struct FuzzCtx {
-    // The star of the show, this is the NVMe device that we'll hammer on.
+    // The star of the show, this is the NVMe device that we'll hammer on. The
+    // device may not be attached to the PCI bus if `TestOperation::Detach` is
+    // called.
     nvme: Arc<PciNvme>,
 
     // The rest of the "system" around the emulated device. This is here
@@ -146,14 +182,16 @@ impl FuzzCtx {
         )
         .unwrap();
 
-        let nvme = PciNvme::create(Self::TEST_SERIAL, None, true, log.clone());
+        let nvme =
+            PciNvme::create(Self::TEST_SERIAL, None, true, true, log.clone());
 
         block::attach(nvme.attachment(), backend.attachment()).unwrap();
         bus.attach(
             Self::TEST_NVME_LOCATION,
             Arc::clone(&nvme) as Arc<dyn Endpoint>,
             None,
-        );
+        )
+        .unwrap();
 
         Self {
             nvme,
@@ -345,6 +383,37 @@ impl FuzzCtx {
         self.available_sqe_idx = 0;
     }
 
+    fn detach(&mut self) -> Result<(), PciTopologyError> {
+        let dev = self.bus.detach(Self::TEST_NVME_LOCATION)?;
+        assert!(dev.is_some());
+
+        if dev.is_some() {
+            self.backend.attachment().detach();
+        }
+        Ok(())
+    }
+
+    fn attach(&mut self) -> Result<(), PciTopologyError> {
+        self.nvme = PciNvme::create(
+            Self::TEST_SERIAL,
+            None,
+            true,
+            true,
+            self.log.clone(),
+        );
+
+        block::attach(self.nvme.attachment(), self.backend.attachment())
+            .unwrap();
+        self.bus
+            .attach(
+                Self::TEST_NVME_LOCATION,
+                Arc::clone(&self.nvme) as Arc<dyn Endpoint>,
+                None,
+            )
+            .unwrap();
+        Ok(())
+    }
+
     /// Migrate the emulated NVMe device.
     ///
     /// Concurrent operations on the device are blocked during "migration".
@@ -353,26 +422,34 @@ impl FuzzCtx {
     /// imported. This is consistent with practical uses of devices, where
     /// vCPUs are stopped while migrating out.
     fn nvme_migrate(&mut self) {
+        let old = self.bus.detach(Self::TEST_NVME_LOCATION).unwrap();
+        if old.is_none() {
+            // Nothing to migrate.
+            return;
+        }
+
         let driver = MigrationDriver::with_mem(&self.scaffold.acc_mem);
         let payload = driver.export(self.nvme.as_ref());
 
-        self.nvme =
-            PciNvme::create(Self::TEST_SERIAL, None, true, self.log.clone());
-
-        // TODO: we don't have a way to detach the exported NVMe device from
-        // the bus, so we'll replace the whole bus and attach the new NVMe
-        // device to the new bus.
-        self.bus = self.scaffold.create_bus();
+        self.nvme = PciNvme::create(
+            Self::TEST_SERIAL,
+            None,
+            true,
+            true,
+            self.log.clone(),
+        );
 
         self.backend.attachment().detach();
         block::attach(self.nvme.attachment(), self.backend.attachment())
             .unwrap();
 
-        self.bus.attach(
-            Self::TEST_NVME_LOCATION,
-            Arc::clone(&self.nvme) as Arc<dyn Endpoint>,
-            None,
-        );
+        self.bus
+            .attach(
+                Self::TEST_NVME_LOCATION,
+                Arc::clone(&self.nvme) as Arc<dyn Endpoint>,
+                None,
+            )
+            .unwrap();
 
         driver.import(self.nvme.as_ref(), payload);
     }
@@ -431,6 +508,8 @@ enum TestOperation {
     Reset,
     Migrate,
     Init,
+    Attach,
+    Detach,
     CreateSQ(u16),
     CreateCQ(u16),
     DeleteSQ(u16),
@@ -457,6 +536,7 @@ fn fuzzy() -> Result<(), NvmeError> {
     /// cargo-fuzz and debug interesting execution.
     struct TestState {
         initialized: bool,
+        detached: bool,
         // Submission and completion queue arrays are 17 entries, but only 16
         // should ever be used. Queue ID 0 is for admin queues, and is fully
         // unused here.
@@ -468,6 +548,7 @@ fn fuzzy() -> Result<(), NvmeError> {
         fn new() -> Self {
             Self {
                 initialized: false,
+                detached: false,
                 submission_queues: [false; 17],
                 completion_queues: [false; 17],
             }
@@ -490,6 +571,15 @@ fn fuzzy() -> Result<(), NvmeError> {
                 TestOperation::Reset => {
                     fuzz_ctx.reset();
                     *self = TestState::new();
+                }
+                TestOperation::Attach => {
+                    fuzz_ctx.attach().unwrap();
+                    self.detached = false;
+                }
+                TestOperation::Detach => {
+                    fuzz_ctx.detach().unwrap();
+                    *self = TestState::new();
+                    self.detached = true;
                 }
                 TestOperation::CreateCQ(qid) => {
                     let res = fuzz_ctx.create_cq(qid);
@@ -537,17 +627,30 @@ fn fuzzy() -> Result<(), NvmeError> {
             // state.
             let mut res = vec![TestAction::ok(Migrate)];
 
-            if rng.random_ratio(1, 10) {
-                // Reset is always allowed, at the cost of device state. Give
-                // this a relatively low chance so we have an opportunity to
-                // explore more interesting paths.
-                res.push(TestAction::ok(Reset));
-            }
-
             // Pick an operation on one I/O queue pair because the 16 * 4
             // options across the whole slate deflates the odds we pick a valid
             // action.
             let qpid = rng.random_range(1..17);
+
+            if self.detached {
+                // If detached, only re-attaching the disk success and other
+                // operations should fail.
+                res.push(TestAction::ok(Attach));
+                res.push(TestAction::err(CreateSQ(qpid)));
+                res.push(TestAction::err(CreateCQ(qpid)));
+                res.push(TestAction::err(DeleteSQ(qpid)));
+                res.push(TestAction::err(DeleteCQ(qpid)));
+
+                return res;
+            }
+
+            if rng.random_ratio(1, 10) {
+                // Reset and deteching are always allowed, at the cost of
+                // device state. Give them a relatively low chance so we have
+                // an opportunity to explore more interesting paths.
+                res.push(TestAction::ok(Reset));
+                res.push(TestAction::ok(Detach));
+            }
 
             if !self.initialized {
                 // If we haven't initialized the controller yet, we can either
@@ -595,16 +698,21 @@ fn fuzzy() -> Result<(), NvmeError> {
         }
     }
 
+    let args = TestArgs::parse();
     let mut test_state = TestState::new();
 
-    let seed = rand::random::<u64>();
-    eprintln!("fuzzing nvme from seed {:#016x}", seed);
+    let seed = match args.seed {
+        Some(seed) => seed,
+        None => rand::random::<u64>(),
+    };
+    eprintln!("fuzzing nvme from seed {seed}");
 
     let mut rng = Pcg64::seed_from_u64(seed);
 
     for _ in 0..1_000 {
         let options = test_state.options(&mut rng);
         let next = options[rng.random_range(0..options.len())];
+        eprintln!("{next:?}");
         test_state.apply(&mut fuzz_ctx, next);
     }
 

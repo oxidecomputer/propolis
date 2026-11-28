@@ -398,6 +398,9 @@ impl block::Backend for CrucibleBackend {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+    fn is_hotpluggable(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Error)]

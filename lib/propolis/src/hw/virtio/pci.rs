@@ -302,6 +302,10 @@ impl<D: PciVirtio + Send + Sync + 'static> pci::Device for D {
         }
     }
 
+    fn detach(&self) {
+        self.virtio_state().isr_state.clear_pin();
+    }
+
     fn interrupt_mode_change(&self, intr_mode: pci::IntrMode) {
         let vs = self.virtio_state();
         vs.set_intr_mode(self.pci_state(), intr_mode.into(), false);
@@ -374,6 +378,7 @@ impl PciVirtioState {
         msix_count: Option<u16>,
         device_type: virtio::DeviceId,
         cfg_size: usize,
+        is_hotpluggable: bool,
     ) -> (Self, pci::DeviceState) {
         assert!(cfg_size < PAGE_SIZE);
         assert!(cfg_size + LEGACY_REG_SIZE < 0x200);
@@ -413,6 +418,9 @@ impl PciVirtioState {
             );
             builder = builder
                 .add_cap_vendor(VirtioCfgCapTag::Pci.into(), PCI_CFG_CAP_SIZE);
+        }
+        if is_hotpluggable {
+            builder = builder.hotpluggable();
         }
         let pci_state = builder.finish();
 
@@ -1501,6 +1509,15 @@ impl IsrState {
         // Loosen this in the future if/when PCI device attachment logic becomes
         // more sophisticated.
         assert!(old.is_none(), "set_pin() should not be called more than once");
+    }
+
+    /// Clears the underlying interrupt pin, deasserting it and leaving [None]
+    /// in its place.
+    fn clear_pin(&self) {
+        let mut inner = self.0.lock().unwrap();
+        if let Some(pin) = inner.pin.take() {
+            pin.deassert();
+        }
     }
 }
 
