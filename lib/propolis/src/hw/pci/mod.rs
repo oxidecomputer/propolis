@@ -38,6 +38,12 @@ impl BusNum {
     }
 }
 
+impl From<topology::LogicalBusId> for BusNum {
+    fn from(value: topology::LogicalBusId) -> Self {
+        BusNum(value.0)
+    }
+}
+
 impl From<BusNum> for u8 {
     fn from(value: BusNum) -> Self {
         value.get()
@@ -298,7 +304,28 @@ pub enum INTxPinID {
 pub type LintrCfg = (INTxPinID, Arc<dyn IntrPin>);
 
 pub trait Endpoint: Send + Sync {
+    /// Attaches the device to a PCI bus.
+    ///
+    /// This function is called during [Bus::attach] after the device has been
+    /// placed into a slot and its memory accessor adopted by bus to provide
+    /// guest memory access.
     fn attach(&self, attachment: bus::Attachment);
+
+    /// Detaches the device from a PCI bus. Detached devices are not expected
+    /// to be re-attached as they may still hold internal state.
+    ///
+    /// This function is called during [Bus::detach] after the device has been
+    /// removed from its slot. Device access to guest memory is terminated once
+    /// the returned [bus::Attachment] is dropped.
+    fn detach(&self) -> Result<(), topology::PciTopologyError> {
+        return Err(topology::PciTopologyError::DeviceNotDetachable);
+    }
+
+    /// Returns `true` if the device can be attached or detached while the
+    /// machine is running.
+    fn is_hotpluggable(&self) -> bool {
+        false
+    }
     fn cfg_rw(&self, op: RWOp<'_, '_>);
     fn bar_rw(&self, bar: BarN, rwo: RWOp);
 }

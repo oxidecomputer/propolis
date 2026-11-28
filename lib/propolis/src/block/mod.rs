@@ -29,6 +29,9 @@ pub use mem_async::MemAsyncBackend;
 pub mod attachment;
 pub mod minder;
 
+#[cfg(test)]
+pub mod test;
+
 pub use attachment::{
     attach, AsyncWorkerCtx, AttachError, BackendAttachment, DeviceAttachment,
     SyncWorkerCtx,

@@ -42,6 +42,9 @@ pub enum PciTopologyError {
 
     #[error("A PCI device was already attached at {0:?}")]
     DeviceAlreadyAttached(Bdf),
+
+    #[error("PCI device is not detachable")]
+    DeviceNotDetachable,
 }
 
 impl From<PciTopologyError> for IoError {
@@ -60,6 +63,10 @@ impl From<PciTopologyError> for IoError {
                 ErrorKind::AlreadyExists,
                 format!("Device at {} already attached", bdf),
             ),
+            DeviceNotDetachable => IoError::new(
+                ErrorKind::AlreadyExists,
+                "Device is not detachable",
+            ),
         }
     }
 }
@@ -76,7 +83,8 @@ impl Topology {
     ///
     /// # Errors
     ///
-    /// Fails if the logical bus is not present in the topology.
+    /// Fails if the logical bus is not present in the topology or if the
+    /// location is already occupied.
     pub fn pci_attach(
         &self,
         bus: LogicalBusId,
@@ -84,13 +92,29 @@ impl Topology {
         dev: Arc<dyn Endpoint>,
         lintr_cfg: Option<LintrCfg>,
     ) -> Result<(), PciTopologyError> {
-        if let Some(bus_index) = self.logical_buses.get(&bus) {
-            let bus = &self.buses[bus_index.0];
-            bus.attach(location, dev, lintr_cfg);
-            Ok(())
-        } else {
-            Err(PciTopologyError::LogicalBusNotFound(bus))
-        }
+        self.bus(bus)?.attach(location, dev, lintr_cfg)
+    }
+
+    /// Detaches a device from a logical bus in this topology. Returns [None]
+    /// if there is device at the given location.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the logical bus is not present in the topology.
+    pub fn pci_detach(
+        &self,
+        bus: LogicalBusId,
+        location: BusLocation,
+    ) -> Result<Option<Arc<dyn Endpoint>>, PciTopologyError> {
+        self.bus(bus)?.detach(location)
+    }
+
+    pub fn device_at(
+        &self,
+        bus: LogicalBusId,
+        location: BusLocation,
+    ) -> Result<Option<Arc<dyn Endpoint>>, PciTopologyError> {
+        Ok(self.bus(bus)?.device_at(location))
     }
 
     /// Issues a configuration space I/O to a device at the supplied location.
@@ -148,6 +172,13 @@ impl Topology {
             let _old = guard.routed_buses.remove(&routed_id);
             assert!(_old.is_some());
         }
+    }
+
+    fn bus(&self, bus: LogicalBusId) -> Result<&Bus, PciTopologyError> {
+        self.logical_buses
+            .get(&bus)
+            .map(|idx| &self.buses[idx.0])
+            .ok_or(PciTopologyError::LogicalBusNotFound(bus))
     }
 
     #[cfg(test)]
@@ -279,6 +310,7 @@ impl Builder {
 
         // Bus 0 is always present and always routes to itself.
         buses.push(Bus::new(
+            LogicalBusId(0),
             pio_bus,
             mmio_bus,
             machine.acc_mem.child(Some("PCI bus 0".to_string())),
@@ -289,12 +321,11 @@ impl Builder {
 
         for bridge in &self.bridges {
             let idx = buses.len();
-            logical_buses.insert(
-                LogicalBusId(bridge.downstream_bus_id.0),
-                BusIndex(idx),
-            );
+            let bus_id = LogicalBusId(bridge.downstream_bus_id.0);
+            logical_buses.insert(bus_id, BusIndex(idx));
             // TODO: wire up accessors to mirror actual bus topology
             buses.push(Bus::new(
+                bus_id,
                 &pio_bus,
                 &mmio_bus,
                 machine.acc_mem.child(Some(format!("PCI bus {idx}"))),

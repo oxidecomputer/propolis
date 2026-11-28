@@ -298,15 +298,43 @@ impl Chipset for I440FxHostBridge {
         bdf: Bdf,
         dev: Arc<dyn pci::Endpoint>,
         lintr_cfg: Option<LintrCfg>,
-    ) {
+    ) -> Result<(), ChipsetError> {
+        if self.indicator.state() != lifecycle::IndicatedState::Init {
+            if !self.pci_is_hotpluggable(bdf)? || !dev.is_hotpluggable() {
+                return Err(ChipsetError::NotHotPluggable);
+            }
+        }
+
+        Ok(self.pci_topology.pci_attach(
+            LogicalBusId(bdf.bus.get()),
+            bdf.location,
+            dev,
+            lintr_cfg,
+        )?)
+    }
+    fn pci_detach(&self, bdf: Bdf) -> Result<(), ChipsetError> {
+        if self.indicator.state() != lifecycle::IndicatedState::Init {
+            if !self.pci_is_hotpluggable(bdf)? {
+                return Err(ChipsetError::NotHotUnpluggable(bdf));
+            }
+        }
+
         self.pci_topology
-            .pci_attach(
-                LogicalBusId(bdf.bus.get()),
-                bdf.location,
-                dev,
-                lintr_cfg,
-            )
-            .unwrap();
+            .pci_detach(LogicalBusId(bdf.bus.get()), bdf.location)?;
+        Ok(())
+    }
+    fn pci_is_hotpluggable(&self, bdf: Bdf) -> Result<bool, ChipsetError> {
+        if bdf.bus.get() != 0 {
+            return Ok(false);
+        }
+
+        let dev = self
+            .pci_topology
+            .device_at(LogicalBusId(bdf.bus.get()), bdf.location)?;
+        Ok(match dev {
+            Some(dev) => dev.is_hotpluggable(),
+            None => true,
+        })
     }
     fn power_pin(&self) -> Arc<dyn IntrPin> {
         self.pin_power.clone()
@@ -1148,7 +1176,7 @@ mod test {
     fn setup_attach(scaffold: &Scaffold, dev: Arc<dyn Endpoint>) -> pci::Bus {
         let bus = scaffold.create_bus();
         // just attach at slot 0 func 0
-        bus.attach(pci::BusLocation::new(0, 0).unwrap(), dev, None);
+        bus.attach(pci::BusLocation::new(0, 0).unwrap(), dev, None).unwrap();
         bus
     }
 

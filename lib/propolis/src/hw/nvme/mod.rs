@@ -783,6 +783,13 @@ impl NvmeQueues {
     }
 }
 
+pub struct PciNvmeConfig<'a> {
+    pub serial_number: &'a [u8; 20],
+    pub mdts: Option<u8>,
+    pub has_write_cache: bool,
+    pub is_hotpluggable: bool,
+}
+
 /// NVMe over PCIe
 pub struct PciNvme {
     /// NVMe Controller
@@ -818,13 +825,8 @@ pub struct PciNvme {
 
 impl PciNvme {
     /// Create a new pci-nvme device with the given values
-    pub fn create(
-        serial_number: &[u8; 20],
-        mdts: Option<u8>,
-        has_write_cache: bool,
-        log: slog::Logger,
-    ) -> Arc<Self> {
-        let builder = pci::Builder::new(pci::Ident {
+    pub fn create(config: PciNvmeConfig, log: slog::Logger) -> Arc<Self> {
+        let mut builder = pci::Builder::new(pci::Ident {
             vendor_id: VENDOR_OXIDE,
             device_id: PROPOLIS_NVME_DEV_ID,
             sub_vendor_id: VENDOR_OXIDE,
@@ -834,6 +836,10 @@ impl PciNvme {
             prog_if: pci::bits::PROGIF_ENTERPRISE_NVME,
             ..Default::default()
         });
+
+        if config.is_hotpluggable {
+            builder = builder.hotpluggable();
+        }
 
         // We have unit tests that these are 16 and 64 bytes, respectively
         // But just make sure as we specify these as powers of 2 in places
@@ -849,7 +855,7 @@ impl PciNvme {
 
         // In NVMe 1.0e, VWC defines only bit 0, the presence of a volatile
         // write cache.
-        let vwc = if has_write_cache {
+        let vwc = if config.has_write_cache {
             // XXX: Later NVMe revisions define upper bits and only allow bits
             // 1-2 to be zero in controllers implementing older versions of
             // NVMe. This will need more precise handling when the supported
@@ -865,9 +871,9 @@ impl PciNvme {
         let ctrl_ident = bits::IdentifyController {
             vid: VENDOR_OXIDE,
             ssvid: VENDOR_OXIDE,
-            sn: *serial_number,
+            sn: *config.serial_number,
             ieee: OXIDE_OUI,
-            mdts: mdts.unwrap_or(0),
+            mdts: config.mdts.unwrap_or(0),
             // We use standard Completion/Submission Queue Entry structures with
             // no extra data, so required (minimum) == maximum
             sqes: NvmQueueEntrySize(0).with_maximum(sqes).with_required(sqes),
@@ -1324,11 +1330,9 @@ impl PciNvme {
         // Grab the Admin CQ too
         let cq = state.get_admin_cq()?;
 
-        let mem = self.mem_access();
-        if mem.is_none() {
-            // XXX: set controller error state?
-        }
-        let mem = mem.unwrap();
+        let Some(mem) = self.mem_access() else {
+            return Err(NvmeError::MemoryInaccessible);
+        };
 
         while let Some((sub, permit, _idx)) = sq.pop() {
             use cmds::AdminCmd;
@@ -1492,15 +1496,22 @@ impl Lifecycle for PciNvme {
     }
 
     fn pause(&self) {
+        self.pci_state.pause();
         self.block_attach.pause();
     }
 
     fn resume(&self) {
         self.block_attach.resume();
+        self.pci_state.resume();
     }
 
     fn paused(&self) -> BoxFuture<'static, ()> {
-        Box::pin(self.block_attach.none_processing())
+        let pending_io = self.pci_state.paused();
+        let backend_io = self.block_attach.none_processing();
+        Box::pin(async move {
+            pending_io.await;
+            backend_io.await;
+        })
     }
 
     fn migrate(&self) -> Migrator<'_> {

@@ -36,7 +36,7 @@ pub struct PciVirtioBlock {
     pub block_attach: block::DeviceAttachment,
 }
 impl PciVirtioBlock {
-    pub fn new(queue_size: u16) -> Arc<Self> {
+    pub fn new(queue_size: u16, is_hotpluggable: bool) -> Arc<Self> {
         let queues = VirtQueues::new(&[queue_size.try_into().unwrap()]);
         // virtio-block only needs two MSI-X entries for its interrupt needs:
         // - device config changes
@@ -48,6 +48,7 @@ impl PciVirtioBlock {
             msix_count,
             virtio::DeviceId::Block,
             VIRTIO_BLK_CFG_SIZE,
+            is_hotpluggable,
         );
 
         let block_attach = block::DeviceAttachment::new(
@@ -323,13 +324,20 @@ impl Lifecycle for PciVirtioBlock {
         self.virtio_state.reset(self);
     }
     fn pause(&self) {
+        self.pci_state.pause();
         self.block_attach.pause()
     }
     fn resume(&self) {
         self.block_attach.resume();
+        self.pci_state.resume();
     }
     fn paused(&self) -> BoxFuture<'static, ()> {
-        Box::pin(self.block_attach.none_processing())
+        let pending_io = self.pci_state.paused();
+        let backend_io = self.block_attach.none_processing();
+        Box::pin(async move {
+            pending_io.await;
+            backend_io.await;
+        })
     }
     fn migrate(&self) -> Migrator<'_> {
         Migrator::Multi(self)

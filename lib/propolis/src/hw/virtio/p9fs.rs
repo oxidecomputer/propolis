@@ -87,6 +87,7 @@ impl PciVirtio9pfs {
             msix_count,
             virtio::DeviceId::NineP,
             VIRTIO_9P_CFG_SIZE,
+            false,
         );
         Arc::new(Self { virtio_state, pci_state, handler })
     }
