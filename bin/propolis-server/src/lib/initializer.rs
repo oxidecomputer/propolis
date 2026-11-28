@@ -34,7 +34,7 @@ use propolis::cpuid::TopoKind;
 use propolis::enlightenment::Enlightenment;
 use propolis::firmware::{acpi, smbios};
 use propolis::hw::bhyve::BhyveHpet;
-use propolis::hw::chipset::{i440fx, Chipset};
+use propolis::hw::chipset::{i440fx, Chipset, ChipsetError};
 use propolis::hw::ibmpc;
 use propolis::hw::pci;
 use propolis::hw::pci::topology::PciTopologyError;
@@ -85,6 +85,9 @@ pub enum MachineInitError {
 
     #[error(transparent)]
     PciTopologyError(#[from] PciTopologyError),
+
+    #[error(transparent)]
+    ChipsetError(#[from] ChipsetError),
 
     #[error("failed to deserialize volume construction request")]
     VcrDeserializationFailed(#[from] serde_json::Error),
@@ -192,8 +195,12 @@ pub struct RegisteredChipset {
     pm: Arc<i440fx::Piix3PM>,
 }
 impl RegisteredChipset {
-    pub fn pci_attach(&self, bdf: pci::Bdf, dev: Arc<dyn pci::Endpoint>) {
-        self.chipset.pci_attach(bdf, dev, self.isa.route_lintr(bdf));
+    pub fn pci_attach(
+        &self,
+        bdf: pci::Bdf,
+        dev: Arc<dyn pci::Endpoint>,
+    ) -> Result<(), ChipsetError> {
+        self.chipset.pci_attach(bdf, dev, self.isa.route_lintr(bdf)?)
     }
     pub fn irq_pin(&self, irq: u8) -> Option<Box<dyn intr_pins::IntrPin>> {
         self.isa.irq_pin(irq)
@@ -372,22 +379,26 @@ impl MachineInitializer<'_> {
                     self.log.new(slog::o!("device" => "piix3pm")),
                 );
 
-                let do_pci_attach = |bdf, dev: Arc<dyn pci::Endpoint>| {
-                    chipset_hb.pci_attach(
-                        bdf,
-                        dev,
-                        chipset_lpc.route_lintr(bdf),
-                    );
-                };
+                let do_pci_attach =
+                    |bdf,
+                     dev: Arc<dyn pci::Endpoint>|
+                     -> Result<(), MachineInitError> {
+                        chipset_hb.pci_attach(
+                            bdf,
+                            dev,
+                            chipset_lpc.route_lintr(bdf)?,
+                        )?;
+                        Ok(())
+                    };
 
                 // Attach chipset devices to PCI and buses
-                do_pci_attach(i440fx::DEFAULT_HB_BDF, chipset_hb.clone());
+                do_pci_attach(i440fx::DEFAULT_HB_BDF, chipset_hb.clone())?;
                 chipset_hb.attach(self.machine);
 
-                do_pci_attach(i440fx::DEFAULT_LPC_BDF, chipset_lpc.clone());
+                do_pci_attach(i440fx::DEFAULT_LPC_BDF, chipset_lpc.clone())?;
                 chipset_lpc.attach(&self.machine.bus_pio);
 
-                do_pci_attach(i440fx::DEFAULT_PM_BDF, chipset_pm.clone());
+                do_pci_attach(i440fx::DEFAULT_PM_BDF, chipset_pm.clone())?;
                 chipset_pm.attach(&self.machine.bus_pio);
 
                 self.devices.insert(
@@ -567,7 +578,7 @@ impl MachineInitializer<'_> {
             );
 
             self.devices.insert(vsock.id.clone(), device.clone());
-            chipset.pci_attach(bdf, device);
+            chipset.pci_attach(bdf, device)?;
 
             // Spawn attestation server that will go over the vsock device
             if let Some(cfg) = attest_cfg {
@@ -911,12 +922,15 @@ impl MachineInitializer<'_> {
             self.block_backends.insert(backend_id.clone(), backend.clone());
             let block_dev: Arc<dyn block::Device> = match device_interface {
                 DeviceInterface::Virtio => {
-                    let vioblk = virtio::PciVirtioBlock::new(0x100);
+                    let vioblk = virtio::PciVirtioBlock::new(
+                        0x100,
+                        backend.is_hotpluggable(),
+                    );
 
                     self.devices.insert(device_id.clone(), vioblk.clone());
                     block::attach(&vioblk.block_attach, backend.attachment())
                         .unwrap();
-                    chipset.pci_attach(bdf, vioblk.clone());
+                    chipset.pci_attach(bdf, vioblk.clone())?;
                     vioblk
                 }
                 DeviceInterface::Nvme => {
@@ -933,12 +947,13 @@ impl MachineInitializer<'_> {
                         &nvme_spec.serial_number,
                         mdts,
                         nvme_spec.has_write_cache,
+                        backend.is_hotpluggable(),
                         self.log.new(slog::o!("component" => component)),
                     );
                     self.devices.insert(device_id.clone(), nvme.clone());
                     block::attach(&nvme.block_attach, backend.attachment())
                         .unwrap();
-                    chipset.pci_attach(bdf, nvme.clone());
+                    chipset.pci_attach(bdf, nvme.clone())?;
                     nvme
                 }
             };
@@ -1081,7 +1096,7 @@ impl MachineInitializer<'_> {
                 ));
             }
 
-            chipset.pci_attach(bdf, viona);
+            chipset.pci_attach(bdf, viona)?;
         }
 
         if let Some(sampler) = self.kstat_sampler.as_ref() {
@@ -1192,7 +1207,7 @@ impl MachineInitializer<'_> {
             .ok_or(MachineInitError::SoftNpuP9Missing)?
             .pci_path
             .into();
-        chipset.pci_attach(bdf, vio9p.clone());
+        chipset.pci_attach(bdf, vio9p.clone())?;
 
         // Create the SoftNpu device.
         let queue_size = 0x8000;
@@ -1214,18 +1229,22 @@ impl MachineInitializer<'_> {
             SpecKey::Name("softnpu-pciport".to_string()),
             softnpu.pci_port.clone(),
         );
-        chipset.pci_attach(pci_port.pci_path.into(), softnpu.pci_port.clone());
+        chipset
+            .pci_attach(pci_port.pci_path.into(), softnpu.pci_port.clone())?;
 
         Ok(())
     }
 
     #[cfg(feature = "falcon")]
-    pub fn initialize_9pfs(&mut self, chipset: &RegisteredChipset) {
+    pub fn initialize_9pfs(
+        &mut self,
+        chipset: &RegisteredChipset,
+    ) -> Result<(), MachineInitError> {
         let softnpu = &self.spec.softnpu;
         // Check that there is actually a p9fs device to register, if not bail
         // early.
         let Some(p9fs) = &softnpu.p9fs else {
-            return;
+            return Ok(());
         };
 
         let handler = virtio::p9fs::HostFSHandler::new(
@@ -1237,7 +1256,8 @@ impl MachineInitializer<'_> {
         let vio9p = virtio::p9fs::PciVirtio9pfs::new(0x40, Arc::new(handler));
         self.devices
             .insert(SpecKey::Name("falcon-p9fs".to_string()), vio9p.clone());
-        chipset.pci_attach(p9fs.pci_path.into(), vio9p);
+        chipset.pci_attach(p9fs.pci_path.into(), vio9p)?;
+        Ok(())
     }
 
     fn generate_smbios(

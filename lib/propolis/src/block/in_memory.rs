@@ -179,7 +179,7 @@ impl block::Backend for InMemoryBackend {
 }
 
 /// Read from bytes into guest memory
-fn process_read_request(
+pub(crate) fn process_read_request(
     bytes: &[u8],
     offset: u64,
     len: usize,

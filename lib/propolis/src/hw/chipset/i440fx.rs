@@ -298,15 +298,29 @@ impl Chipset for I440FxHostBridge {
         bdf: Bdf,
         dev: Arc<dyn pci::Endpoint>,
         lintr_cfg: Option<LintrCfg>,
-    ) {
-        self.pci_topology
-            .pci_attach(
-                LogicalBusId(bdf.bus.get()),
-                bdf.location,
-                dev,
-                lintr_cfg,
-            )
-            .unwrap();
+    ) -> Result<(), ChipsetError> {
+        self.pci_topology.pci_attach(
+            LogicalBusId(bdf.bus.get()),
+            bdf.location,
+            dev,
+            lintr_cfg,
+        )?;
+        Ok(())
+    }
+    fn pci_detach(
+        &self,
+        bdf: Bdf,
+    ) -> Result<Option<Arc<dyn pci::Endpoint>>, ChipsetError> {
+        let dev = self
+            .pci_topology
+            .pci_detach(LogicalBusId(bdf.bus.get()), bdf.location)?;
+        Ok(dev)
+    }
+    fn pci_bdf_is_hotpluggable(&self, bdf: Bdf) -> Result<bool, ChipsetError> {
+        let is_hotpluggable = self
+            .pci_topology
+            .is_hotpluggable(LogicalBusId(bdf.bus.get()), bdf.location)?;
+        Ok(is_hotpluggable)
     }
     fn power_pin(&self) -> Arc<dyn IntrPin> {
         self.pin_power.clone()
@@ -1148,7 +1162,7 @@ mod test {
     fn setup_attach(scaffold: &Scaffold, dev: Arc<dyn Endpoint>) -> pci::Bus {
         let bus = scaffold.create_bus();
         // just attach at slot 0 func 0
-        bus.attach(pci::BusLocation::new(0, 0).unwrap(), dev, None);
+        bus.attach(pci::BusLocation::new(0, 0).unwrap(), dev, None).unwrap();
         bus
     }
 

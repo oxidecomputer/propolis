@@ -1239,7 +1239,9 @@ fn setup_instance(
     );
 
     let chipset_pci_attach = |bdf, pcidev| {
-        chipset_hb.pci_attach(bdf, pcidev, chipset_lpc.route_lintr(bdf));
+        chipset_hb
+            .pci_attach(bdf, pcidev, chipset_lpc.route_lintr(bdf).unwrap())
+            .unwrap();
     };
 
     chipset_pci_attach(i440fx::DEFAULT_HB_BDF, chipset_hb.clone());
@@ -1346,7 +1348,10 @@ fn setup_instance(
                         config::block_backend(&config, dev, log);
                     let bdf = bdf.unwrap();
 
-                    let vioblk = hw::virtio::PciVirtioBlock::new(0x100);
+                    let vioblk = hw::virtio::PciVirtioBlock::new(
+                        0x100,
+                        backend.is_hotpluggable(),
+                    );
 
                     guard
                         .inventory
@@ -1424,6 +1429,7 @@ fn setup_instance(
                         &serial_number,
                         mdts,
                         has_write_cache,
+                        backend.is_hotpluggable(),
                         log,
                     );
 

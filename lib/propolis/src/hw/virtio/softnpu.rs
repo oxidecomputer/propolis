@@ -157,6 +157,7 @@ impl PortVirtioState {
             msix_count,
             virtio::DeviceId::Network,
             VIRTIO_NET_CFG_SIZE,
+            false,
         );
         Self { pci_virtio_state, pci_state }
     }

@@ -298,7 +298,27 @@ pub enum INTxPinID {
 pub type LintrCfg = (INTxPinID, Arc<dyn IntrPin>);
 
 pub trait Endpoint: Send + Sync {
+    /// Attaches the device to a PCI bus.
+    ///
+    /// This function is called during [Bus::attach] after the device has been
+    /// placed into a slot and its memory accessor adopted by bus to provide
+    /// guest memory access.
     fn attach(&self, attachment: bus::Attachment);
+
+    /// Detaches the device from a PCI bus.
+    ///
+    /// This function is called during [Bus::detach] after the device has been
+    /// removed from its slot. Device access to guest memory is terminated once
+    /// the returned [bus::Attachment] is dropped.
+    fn detach(&self) -> Option<bus::Attachment> {
+        return None;
+    }
+
+    /// Returns `true` if the device can be attached or detached while the
+    /// machine is running.
+    fn is_hotpluggable(&self) -> bool {
+        false
+    }
     fn cfg_rw(&self, op: RWOp<'_, '_>);
     fn bar_rw(&self, bar: BarN, rwo: RWOp);
 }

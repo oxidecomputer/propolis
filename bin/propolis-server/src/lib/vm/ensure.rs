@@ -571,7 +571,7 @@ async fn initialize_vm_objects(
     #[cfg(feature = "falcon")]
     {
         init.initialize_softnpu_ports(&chipset)?;
-        init.initialize_9pfs(&chipset);
+        init.initialize_9pfs(&chipset)?;
     }
 
     let wanted_heap = init

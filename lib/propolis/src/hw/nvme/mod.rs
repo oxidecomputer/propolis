@@ -822,9 +822,10 @@ impl PciNvme {
         serial_number: &[u8; 20],
         mdts: Option<u8>,
         has_write_cache: bool,
+        is_hotpluggable: bool,
         log: slog::Logger,
     ) -> Arc<Self> {
-        let builder = pci::Builder::new(pci::Ident {
+        let mut builder = pci::Builder::new(pci::Ident {
             vendor_id: VENDOR_OXIDE,
             device_id: PROPOLIS_NVME_DEV_ID,
             sub_vendor_id: VENDOR_OXIDE,
@@ -834,6 +835,10 @@ impl PciNvme {
             prog_if: pci::bits::PROGIF_ENTERPRISE_NVME,
             ..Default::default()
         });
+
+        if is_hotpluggable {
+            builder = builder.hotpluggable();
+        }
 
         // We have unit tests that these are 16 and 64 bytes, respectively
         // But just make sure as we specify these as powers of 2 in places
@@ -1324,11 +1329,9 @@ impl PciNvme {
         // Grab the Admin CQ too
         let cq = state.get_admin_cq()?;
 
-        let mem = self.mem_access();
-        if mem.is_none() {
-            // XXX: set controller error state?
-        }
-        let mem = mem.unwrap();
+        let Some(mem) = self.mem_access() else {
+            return Err(NvmeError::MemoryInaccessible);
+        };
 
         while let Some((sub, permit, _idx)) = sq.pop() {
             use cmds::AdminCmd;
@@ -1492,15 +1495,22 @@ impl Lifecycle for PciNvme {
     }
 
     fn pause(&self) {
+        self.pci_state.pause();
         self.block_attach.pause();
     }
 
     fn resume(&self) {
         self.block_attach.resume();
+        self.pci_state.resume();
     }
 
     fn paused(&self) -> BoxFuture<'static, ()> {
-        Box::pin(self.block_attach.none_processing())
+        let pending_io = self.pci_state.paused();
+        let backend_io = self.block_attach.none_processing();
+        Box::pin(async move {
+            pending_io.await;
+            backend_io.await;
+        })
     }
 
     fn migrate(&self) -> Migrator<'_> {
