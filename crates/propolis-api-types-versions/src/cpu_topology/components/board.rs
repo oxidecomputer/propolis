@@ -26,7 +26,7 @@ pub struct TopoLeaves {
     pub ext_1e: bool,
 }
 
-/// A *very* simple topology for for a VM's vCPUs.
+/// A *very* simple topology for a VM's vCPUs.
 ///
 /// Typically this will be configured as `has_smt: true` and one socket. Each
 /// socket has the same number of vCPUs, so `Board::cpus` should evenly divide
@@ -36,8 +36,8 @@ pub struct TopoLeaves {
 // TODO: How does this describe CPU bindings? Should it? Probably. Nexus will
 // eventually make decisions about what VM's vCPUs are placed where on sleds,
 // and we'll want to faithfully indicate information about what processors are
-// physically adjacent .... *probably*; doing that it harder to migrate without
-// starting to lie.
+// physically adjacent .... *probably*; doing that makes it harder to migrate
+// without starting to lie.
 #[derive(Copy, Clone, PartialEq, Deserialize, Serialize, Debug, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CpuTopology {

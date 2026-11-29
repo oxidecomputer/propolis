@@ -47,12 +47,8 @@ impl Config {
     }
 }
 
-fn default_smt() -> bool {
-    true
-}
-
-fn default_sockets() -> u16 {
-    1
+fn default_cpu_topology() -> String {
+    "single_socket".to_string()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -60,12 +56,12 @@ pub struct Main {
     pub name: String,
     pub cpus: u16,
 
-    // TODO: I'd *really* like to know what the Hygon 4-way SMT CPUID leaves
-    // look like..
-    #[serde(default = "default_smt")]
-    pub smt: bool,
-    #[serde(default = "default_sockets")]
-    pub sockets: u16,
+    /// A selector for the vCPU topology a guest should see.
+    ///
+    /// The default vCPU topology is `single_socket`, with all vCPUs in one
+    /// socket with SMT enabled.
+    #[serde(default = "default_cpu_topology")]
+    pub cpu_topology: String,
 
     pub bootrom: String,
     pub bootrom_version: Option<String>,

@@ -41,8 +41,6 @@ pub fn from_raw(
 pub enum SpecializeError {
     #[error("unsupported cache level")]
     UnsupportedCacheLevel,
-    #[error("missing vcpu count")]
-    MissingVcpuCount,
     #[error("missing vcpu id")]
     MissingVcpuId,
     #[error("unable to specialize leaf {leaf:08x}, {why:?} value={value:x}")]
@@ -135,11 +133,11 @@ impl Specializer {
         self.fix_cpu_topo(&mut set)?;
 
         // APIC ID based on vcpuid
-        if let Some(vcpuid) = self.vcpuid.as_ref() {
-            if *vcpuid as usize >= crate::vcpu::MAXCPU {
+        if let Some(vcpuid) = self.vcpuid {
+            if vcpuid as usize >= crate::vcpu::MAXCPU {
                 return Err(SpecializeError::IncompatibleTopology {
                     leaf: 0,
-                    value: *vcpuid as u32,
+                    value: vcpuid as u32,
                     why: Some(
                         "More vCPUs than MAXCPU? This should have been checked \
                          when creating the Machine.",
@@ -151,10 +149,10 @@ impl Specializer {
                 // bits 31:24 contain initial APIC ID
                 ent.ebx &= !0xff000000;
 
-                let apic_id: u8 = (*vcpuid).try_into().map_err(|_| {
+                let apic_id: u8 = vcpuid.try_into().map_err(|_| {
                     SpecializeError::IncompatibleTopology {
                         leaf: 1,
-                        value: *vcpuid as u32,
+                        value: vcpuid as u32,
                         why: Some(
                             "Don't know how to set CPUID initial APIC ID \
                              if there are more than 255 IDs!",
@@ -276,7 +274,16 @@ impl Specializer {
                         set.remove_leaf(leaf);
                     }
                     TopoKind::Std1F => {
-                        // TODO: handle 0x1f topo info
+                        // TODO: Handle Std1F topo info. Zeroing the values here
+                        // is *probably* okay for Intel: EBX[15:0] being zero
+                        // is said explicitly by the SDM to mean invalid, and
+                        // ECX[15:0] report DOMAIN_TYPE where 0 is invalid.
+                        //
+                        // Simply removing the leaf is probably not sufficient,
+                        // since the missing-leaf fallback behavior is to return
+                        // the previous existing leaf. A guest would get leaf 1E
+                        // (or other!) as the 1F topology information.
+                        set.remove_leaf(leaf);
                     }
                     TopoKind::Ext8 => {
                         // We can't just remove leaf 8000_0008 if we're
@@ -512,13 +519,14 @@ impl Specializer {
                         });
                     }
                     ext_8h.ecx |= num_vcpu - 1;
-                    let apic_id_size = num_vcpu.ilog2() + 1;
+                    let apic_id_size =
+                        num_vcpu.next_power_of_two().trailing_zeros();
                     if apic_id_size > 0b1111 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
                             value: apic_id_size,
                             why: Some(
-                                "APIC ID size is larger than leaf Ext8h ECX \
+                                "APIC ID size is larger than leaf Ext8 ECX \
                                  can express?",
                             ),
                         });
@@ -527,7 +535,7 @@ impl Specializer {
                 }
                 TopoKind::Ext1E => {
                     let id = self.vcpuid.unwrap_or(0) as u32;
-                    let mut ebx = id;
+                    let mut ebx = 0;
                     if self.has_smt {
                         // bits 15:8 hold the zero-based threads-per-compute-unit
                         ebx |= 0x100;

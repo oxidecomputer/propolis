@@ -209,6 +209,13 @@ pub(crate) struct Board {
     pub acpi_variant: AcpiVariant,
 }
 
+impl Board {
+    pub fn has_legacy_cpu_topology(&self) -> bool {
+        self.cpu_topology
+            == CpuTopology::legacy_single_thread_sockets(self.cpus)
+    }
+}
+
 impl Default for Board {
     fn default() -> Self {
         Self {

@@ -980,13 +980,10 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         anyhow::anyhow!("SMBIOS tables cannot yet express >255 CPUs")
     })?;
 
-    let (core_count, thread_count) = if params.has_smt {
-        (num_cpus / 2, num_cpus)
-    } else {
-        (num_cpus, num_cpus)
-    };
+    let thread_count = num_cpus;
+    let core_count = if params.has_smt { num_cpus / 2 } else { num_cpus };
 
-    let smb_type4 = smbios::table::Type4 {
+    let mut smb_type4 = smbios::table::Type4 {
         proc_type: type4::ProcType::Central,
         proc_family,
         proc_manufacturer,
@@ -1004,6 +1001,11 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
             | type4::Characteristics::MULTI_CORE,
         ..Default::default()
     };
+
+    if params.has_smt {
+        smb_type4.proc_characteristics |=
+            type4::Characteristics::HARDWARE_THREAD;
+    }
 
     let mut smb_type16 = smbios::table::Type16 {
         location: type16::Location::SystemBoard,
@@ -1161,6 +1163,21 @@ fn setup_instance(
 ) -> anyhow::Result<(Instance, Arc<UDSock>)> {
     let vm_name = &config.main.name;
     let cpus = config.main.cpus;
+
+    let (sockets, has_smt) = match config.main.cpu_topology.as_str() {
+        "single_socket" => (1, true),
+        "legacy_single_thread_socket" => (cpus, false),
+        other => anyhow::bail!(
+            "cpu_topology must be omitted, \"single_socket\" \
+             or \"legacy_single_thread_sockets\". got: {other}"
+        ),
+    };
+
+    if has_smt && !cpus.is_multiple_of(2) {
+        anyhow::bail!(
+            "SMT requires vCPU count is a multiple of two (got: {cpus})"
+        );
+    }
 
     let memsize: usize = config.main.memory * MB;
     let lowmem = memsize.min(3 * GB);
@@ -1528,7 +1545,7 @@ fn setup_instance(
                 .clone()
                 .unwrap_or_else(|| "v0.0.1-alpha 1".to_string()),
             num_cpus: cpus,
-            has_smt: config.main.smt,
+            has_smt,
             cpuid_ident,
             cpuid_procname,
         })
@@ -1600,14 +1617,14 @@ fn setup_instance(
 
     let cpus = config.main.cpus;
 
-    if !cpus.is_multiple_of(config.main.sockets) {
+    if !cpus.is_multiple_of(sockets) {
         anyhow::bail!(
             "vCPUs do not evenly divide into sockets: {} % {} != 0",
             cpus,
-            config.main.sockets
+            sockets
         );
     }
-    let cpus_per_socket = cpus / config.main.sockets;
+    let cpus_per_socket = cpus / sockets;
 
     for vcpu in machine.vcpus.iter() {
         let vcpu_profile = propolis::cpuid::Specializer::new(
@@ -1616,7 +1633,7 @@ fn setup_instance(
         .with_vcpuid(vcpu.id)
         .with_cache_topo()
         .clear_cpu_topo(cpuid::TopoKind::iter())
-        .with_cpu_topo(config.main.smt, cpuid::TopoKind::supported())
+        .with_cpu_topo(has_smt, cpuid::TopoKind::supported())
         .execute(base_profile.clone())
         .context("failed to specialize cpuid profile")?;
 

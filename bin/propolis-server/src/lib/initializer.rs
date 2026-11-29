@@ -1347,7 +1347,11 @@ impl MachineInitializer<'_> {
             )
         })?;
 
-        let smb_type4 = smbios::table::Type4 {
+        let has_smt = self.spec.board.cpu_topology.has_smt;
+        let thread_count = num_cpus;
+        let core_count = if has_smt { num_cpus / 2 } else { num_cpus };
+
+        let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
             proc_family,
             proc_manufacturer,
@@ -1356,14 +1360,28 @@ impl MachineInitializer<'_> {
             status: type4::ProcStatus::Enabled,
             // unknown
             proc_upgrade: 0x2,
-            // make core and thread counts equal for now
-            core_count: num_cpus,
-            core_enabled: num_cpus,
-            thread_count: num_cpus,
+            core_count,
+            core_enabled: core_count,
+            thread_count,
             proc_characteristics: type4::Characteristics::IS_64_BIT
                 | type4::Characteristics::MULTI_CORE,
             ..Default::default()
         };
+
+        // Note that propolis-server checks more than just has_smt, unlike
+        // propolis-standalone.  Before CPU topologies were configurable, Type 4
+        // tables happened to omit HARDWARE_THREAD, even if `has_smt` was set.
+        // This happened to be fine in an Oxide rack, because the initial
+        // topology also happened to be single (non-SMT) threads per-socket.
+        // Conversely, this was wrong on Intel, where the guest topology was one
+        // socket with SMT, but bit omitted in SMBIOS Type 4 tables.
+        //
+        // At some point we will likely alter the meaning of has_smt in specs so
+        // that this bool can be taken as-is (see Propolis#1265 at the least)
+        if has_smt && !self.spec.board.has_legacy_cpu_topology() {
+            smb_type4.proc_characteristics |=
+                type4::Characteristics::HARDWARE_THREAD;
+        }
 
         let memsize_bytes = (self.spec.board.memory_mb as usize) * MB;
         let mut smb_type16 = smbios::table::Type16 {

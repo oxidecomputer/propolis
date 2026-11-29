@@ -16,9 +16,22 @@ use crate::spec::{api_spec_latest, api_spec_v6};
 
 impl From<Spec> for v9::instance_spec::InstanceSpec {
     fn from(mut spec: Spec) -> Self {
-        let (v6_spec, topo) = {
-            // v9 adds a CpuTopology field to the instance's Board. Remove it,
-            // convert the rest, add it back.
+        let (v6_spec, cpus, topo) = {
+            // v9 adds a CpuTopology field to the instance's Board and expands
+            // the max number of vCPUs. Remove the topology, use a smaller vCPU
+            // count, convert the rest, then add them back.
+            //
+            // Picking "2" is rather rather vile. If we do *not* swap the CPU
+            // count here, it could be a newly-permitted-in-v9 high vCPU count,
+            // which would fail converting down at v1 as Spec is not
+            // v1-expressible. We would have to convert the Spec's components to
+            // v6 here, instead, but *that* conversion happens across v1, v2,
+            // v3, and v6, and the integration of that conversion would have to
+            // match here and across those versions.
+            //
+            // It doesn't seem like `From<Spec> for v*::InstanceSpec` can
+            // robustly build on the previous conversions like this, after all..
+            let cpus = std::mem::replace(&mut spec.board.cpus, 2);
             let older_topo =
                 v9::instance_spec::CpuTopology::legacy_single_thread_sockets(
                     spec.board.cpus,
@@ -34,10 +47,11 @@ impl From<Spec> for v9::instance_spec::InstanceSpec {
                      this should `?`."
                     );
                 });
-            (v6_spec, topo)
+            (v6_spec, cpus, topo)
         };
 
         let mut spec: v9::instance_spec::InstanceSpec = v6_spec.into();
+        spec.board.cpus = cpus;
         spec.board.cpu_topology = topo;
 
         spec
@@ -84,10 +98,94 @@ mod test {
     use propolis_api_types_versions::{v6, v9};
 
     #[test]
-    fn cpu_topology() {
+    fn single_socket_cpu_topology() {
         let api_spec = latest::instance_spec::InstanceSpec {
             board: Board {
                 cpus: 4,
+                memory_mb: 512,
+                chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
+                guest_hv_interface: GuestHypervisorInterface::Bhyve,
+                // Providing *any* CPUID settings keeps Propolis from querying
+                // bhyve for defaults to use instead, which requires .. byhve
+                // *and* VMM access. Provide a (useless) empty CPUID set so this
+                // test can run on non-illumos test systems.
+                cpuid: Some(Cpuid {
+                    entries: vec![],
+                    vendor: CpuidVendor::Amd,
+                }),
+                cpu_topology: CpuTopology::single_socket_smt(),
+            },
+            components: Default::default(),
+            smbios: Some(SmbiosType1Input {
+                manufacturer: "a4x2".to_string(),
+                product_name: "913-0000019".to_string(),
+                serial_number: "2FAKE000".to_string(),
+                version: 2,
+            }),
+        };
+
+        let test_topo = api_spec.board.cpu_topology;
+
+        let spec =
+            crate::spec::api_spec_latest::latest_to_spec_builder(api_spec)
+                .unwrap()
+                .finish();
+
+        let v9_spec = v9::instance_spec::InstanceSpec::from(spec.clone());
+        assert_eq!(v9_spec.board.cpu_topology, test_topo);
+
+        let v6_res = v6::instance_spec::InstanceSpec::try_from(spec.clone());
+        assert!(v6_res.is_err());
+    }
+
+    #[test]
+    fn single_thread_sockets_cpu_topology() {
+        let api_spec = latest::instance_spec::InstanceSpec {
+            board: Board {
+                cpus: 4,
+                memory_mb: 512,
+                chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
+                guest_hv_interface: GuestHypervisorInterface::Bhyve,
+                // Providing *any* CPUID settings keeps Propolis from querying
+                // bhyve for defaults to use instead, which requires .. byhve
+                // *and* VMM access. Provide a (useless) empty CPUID set so this
+                // test can run on non-illumos test systems.
+                cpuid: Some(Cpuid {
+                    entries: vec![],
+                    vendor: CpuidVendor::Amd,
+                }),
+                cpu_topology: CpuTopology::legacy_single_thread_sockets(4),
+            },
+            components: Default::default(),
+            smbios: Some(SmbiosType1Input {
+                manufacturer: "a4x2".to_string(),
+                product_name: "913-0000019".to_string(),
+                serial_number: "2FAKE000".to_string(),
+                version: 2,
+            }),
+        };
+
+        let test_topo = api_spec.board.cpu_topology;
+
+        let spec =
+            crate::spec::api_spec_latest::latest_to_spec_builder(api_spec)
+                .unwrap()
+                .finish();
+
+        let v9_spec = v9::instance_spec::InstanceSpec::from(spec.clone());
+        assert_eq!(v9_spec.board.cpu_topology, test_topo);
+
+        let v6_spec = v6::instance_spec::InstanceSpec::try_from(spec.clone())
+            .expect("can convert legacy topo to v6 InstanceSpec");
+        let v6_cpus: u16 = v6_spec.board.cpus.into();
+        assert_eq!(v6_cpus, v9_spec.board.cpus);
+    }
+
+    #[test]
+    fn many_cpus() {
+        let api_spec = latest::instance_spec::InstanceSpec {
+            board: Board {
+                cpus: 512,
                 memory_mb: 512,
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
                 guest_hv_interface: GuestHypervisorInterface::Bhyve,
