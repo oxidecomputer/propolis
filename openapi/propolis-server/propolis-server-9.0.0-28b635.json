@@ -915,7 +915,7 @@
         ]
       },
       "CpuTopology": {
-        "description": "A *very* simple topology for for a VM's vCPUs.\n\nTypically this will be configured as `has_smt: true` and one socket. Each socket has the same number of vCPUs, so `Board::cpus` should evenly divide by the number of sockets chosen here.",
+        "description": "A *very* simple topology for a VM's vCPUs.\n\nTypically this will be configured as `has_smt: true` and one socket. Each socket has the same number of vCPUs, so `Board::cpus` should evenly divide by the number of sockets chosen here.",
         "type": "object",
         "properties": {
           "has_smt": {
