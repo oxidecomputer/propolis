@@ -10,6 +10,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::v1::components::board::{Chipset, Cpuid, GuestHypervisorInterface};
 
+/// The action to take when considering the topology information included in a
+/// particular CPUID leaf.
+#[derive(Copy, Clone, PartialEq, Deserialize, Serialize, Debug, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TopoAction {
+    Clear,
+    Ignore,
+    Specialize,
+}
+
 /// A collection of CPUID leaves to specialize for a board's `CpuTopology`.
 ///
 /// Leaves may be selected here without being present in `Cpuid`, in which case
@@ -20,10 +30,10 @@ use crate::v1::components::board::{Chipset, Cpuid, GuestHypervisorInterface};
 #[derive(Copy, Clone, PartialEq, Deserialize, Serialize, Debug, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TopoLeaves {
-    pub std_4: bool,
-    pub std_b: bool,
-    pub ext_8: bool,
-    pub ext_1e: bool,
+    pub std_4: TopoAction,
+    pub std_b: TopoAction,
+    pub ext_8: TopoAction,
+    pub ext_1e: TopoAction,
 }
 
 /// A *very* simple topology for a VM's vCPUs.

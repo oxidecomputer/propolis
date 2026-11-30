@@ -2201,21 +2201,30 @@
           }
         ]
       },
+      "TopoAction": {
+        "description": "The action to take when considering the topology information included in a particular CPUID leaf.",
+        "type": "string",
+        "enum": [
+          "clear",
+          "ignore",
+          "specialize"
+        ]
+      },
       "TopoLeaves": {
         "description": "A collection of CPUID leaves to specialize for a board's `CpuTopology`.\n\nLeaves may be selected here without being present in `Cpuid`, in which case the extra selected topology leaves are ignored. Conversely, `Cpuid` leaves with topology information that are not mentioned here probably indicate a bug (at best, those leaves will probably indicate collection of single-core sockets in the machine.)",
         "type": "object",
         "properties": {
           "ext_1e": {
-            "type": "boolean"
+            "$ref": "#/components/schemas/TopoAction"
           },
           "ext_8": {
-            "type": "boolean"
+            "$ref": "#/components/schemas/TopoAction"
           },
           "std_4": {
-            "type": "boolean"
+            "$ref": "#/components/schemas/TopoAction"
           },
           "std_b": {
-            "type": "boolean"
+            "$ref": "#/components/schemas/TopoAction"
           }
         },
         "required": [

@@ -26,6 +26,7 @@ pub mod components {
 
         pub use crate::v9::components::board::Board;
         pub use crate::v9::components::board::CpuTopology;
+        pub use crate::v9::components::board::TopoAction;
         pub use crate::v9::components::board::TopoLeaves;
     }
 

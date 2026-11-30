@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::latest::components::board::{CpuTopology, TopoLeaves};
+use crate::latest::components::board::{CpuTopology, TopoAction, TopoLeaves};
 
 impl CpuTopology {
     /// A `CpuTopology` describing the initial (and unintended) structure of
@@ -30,10 +30,10 @@ impl CpuTopology {
             // platforms" state of a propolis-server VM. The value of `std_4`
             // has no bearing on the behavior of an Oxide rack's VMs.
             topo_leaves: TopoLeaves {
-                std_4: true,
-                std_b: false,
-                ext_8: false,
-                ext_1e: false,
+                std_4: TopoAction::Specialize,
+                std_b: TopoAction::Ignore,
+                ext_8: TopoAction::Ignore,
+                ext_1e: TopoAction::Ignore,
             },
         }
     }
@@ -43,10 +43,10 @@ impl CpuTopology {
             has_smt: true,
             sockets: 1,
             topo_leaves: TopoLeaves {
-                std_4: true,
-                std_b: true,
-                ext_8: true,
-                ext_1e: true,
+                std_4: TopoAction::Specialize,
+                std_b: TopoAction::Specialize,
+                ext_8: TopoAction::Specialize,
+                ext_1e: TopoAction::Specialize,
             },
         }
     }
