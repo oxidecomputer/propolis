@@ -2220,6 +2220,9 @@
           "ext_8": {
             "$ref": "#/components/schemas/TopoAction"
           },
+          "std_1f": {
+            "$ref": "#/components/schemas/TopoAction"
+          },
           "std_4": {
             "$ref": "#/components/schemas/TopoAction"
           },
@@ -2230,6 +2233,7 @@
         "required": [
           "ext_1e",
           "ext_8",
+          "std_1f",
           "std_4",
           "std_b"
         ],
