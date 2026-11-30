@@ -283,7 +283,13 @@ impl Specializer {
                         // since the missing-leaf fallback behavior is to return
                         // the previous existing leaf. A guest would get leaf 1E
                         // (or other!) as the 1F topology information.
-                        set.remove_leaf(leaf);
+                        let leaf_ident = CpuidIdent::leaf(leaf);
+                        if let Some(leaf) = set.get_mut(leaf_ident) {
+                            leaf.eax = 0;
+                            leaf.ebx = 0;
+                            leaf.ecx = 0;
+                            leaf.edx = 0;
+                        }
                     }
                     TopoKind::Ext8 => {
                         // We can't just remove leaf 8000_0008 if we're

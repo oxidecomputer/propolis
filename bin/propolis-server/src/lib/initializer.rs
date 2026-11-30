@@ -1655,6 +1655,15 @@ impl MachineInitializer<'_> {
     pub async fn initialize_cpus(&mut self) -> Result<(), MachineInitError> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
+        let cpus = self.spec.board.cpus;
+        let sockets = self.spec.board.cpu_topology.sockets;
+        if !cpus.is_multiple_of(sockets) {
+            return Err(MachineInitError::UnsupportedCpuConfig(
+                "vCPUs do not evenly divide into sockets",
+            ));
+        }
+        let cpus_per_socket = cpus / sockets;
+
         for vcpu in self.machine.vcpus.iter() {
             // Report that the guest is running on bhyve.
             //
@@ -1674,7 +1683,7 @@ impl MachineInitializer<'_> {
             info!(self.log, "computed cpu topo leaves {:?}", cpu_topo_leaves);
 
             let specialized = propolis::cpuid::Specializer::new(
-                NonZeroU16::new(self.spec.board.cpus).unwrap(),
+                NonZeroU16::new(cpus_per_socket).unwrap(),
             )
             .with_cpu_topo(has_smt, cpu_topo_leaves.into_iter())
             .with_vcpuid(vcpu.id)
