@@ -1166,7 +1166,7 @@ fn setup_instance(
 
     let (sockets, has_smt) = match config.main.cpu_topology.as_str() {
         "single_socket" => (1, true),
-        "legacy_single_thread_socket" => (cpus, false),
+        "legacy_single_thread_sockets" => (cpus, false),
         other => anyhow::bail!(
             "cpu_topology must be omitted, \"single_socket\" \
              or \"legacy_single_thread_sockets\". got: {other}"

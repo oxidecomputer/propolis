@@ -504,7 +504,9 @@ async fn guest_cpu_legacy_topo_test(ctx: &TestCtx) {
     // decisions which would break guests to change.
     let legacy_topo = match host_cpu_vendor() {
         CpuVendor::Intel => CpuTopology::single_socket_smt(),
-        CpuVendor::Amd => CpuTopology::legacy_single_thread_sockets(2),
+        CpuVendor::Amd => {
+            CpuTopology::legacy_single_thread_sockets(ctx.default_guest_cpus())
+        }
     };
 
     let vm = launch_cpuid_test_vm_with_topo(
@@ -605,7 +607,8 @@ async fn guest_cpu_single_socket_smt(ctx: &TestCtx) {
 
 async fn check_type4_hardware_thread(
     vm: &TestVm,
-    has_hardware_thread: bool,
+    expected_threads: u16,
+    has_smt: bool,
 ) -> Result<(), TestSkippedError> {
     // The SMBIOS checking is, for now, dependent on dmidecode (and so, Linux).
     if !vm.guest_os_kind().is_linux() {
@@ -630,21 +633,51 @@ async fn check_type4_hardware_thread(
         .await
         .expect("can run dmidecode");
 
+    let dmi_lines: Vec<&str> = dmi_lines.split("\n").collect();
+
+    fn get_field<'data>(
+        lines: &[&'data str],
+        field: &'static str,
+    ) -> &'data str {
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with(field))
+            .expect("field is present");
+
+        let prefix = format!("{field}: ");
+        line.trim()
+            .strip_prefix(&prefix)
+            .expect("field is followed by a colon and space")
+    }
+
+    let core_count: u16 = get_field(&dmi_lines, "Core Count").parse().unwrap();
+    let core_enabled: u16 =
+        get_field(&dmi_lines, "Core Enabled").parse().unwrap();
+    let thread_count: u16 =
+        get_field(&dmi_lines, "Thread Count").parse().unwrap();
+
+    let expected_cores =
+        if has_smt { expected_threads / 2 } else { expected_threads };
+    assert_eq!(core_count, expected_cores);
+    assert_eq!(core_count, core_enabled);
+    assert_eq!(thread_count, expected_threads);
+
     let characteristics: Vec<&str> = dmi_lines
-        .split("\n")
+        .into_iter()
         .skip_while(|line| !line.ends_with("Characteristics:"))
         .collect();
 
     let smbios_reports_smt =
         characteristics.iter().any(|line| line.contains("Hardware Thread"));
 
-    assert_eq!(smbios_reports_smt, has_hardware_thread);
+    assert_eq!(smbios_reports_smt, has_smt);
 
     Ok(())
 }
 
 #[phd_testcase]
 async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
+    let num_cpus = ctx.default_guest_cpus();
     let test_topo = CpuTopology::single_socket_smt();
 
     let vm = launch_cpuid_test_vm_with_topo(
@@ -654,11 +687,12 @@ async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
     )
     .await?;
 
-    check_type4_hardware_thread(&vm, true).await?;
+    check_type4_hardware_thread(&vm, num_cpus, true).await?;
 }
 
 #[phd_testcase]
 async fn guest_smbios_single_socket_no_smt(ctx: &TestCtx) {
+    let num_cpus = ctx.default_guest_cpus();
     let test_topo = CpuTopology {
         has_smt: false,
         sockets: 1,
@@ -687,12 +721,13 @@ async fn guest_smbios_single_socket_no_smt(ctx: &TestCtx) {
     )
     .await?;
 
-    check_type4_hardware_thread(&vm, false).await?;
+    check_type4_hardware_thread(&vm, num_cpus, false).await?;
 }
 
 #[phd_testcase]
 async fn guest_smbios_legacy_single_thread_sockets(ctx: &TestCtx) {
-    let test_topo = CpuTopology::legacy_single_thread_sockets(2);
+    let num_cpus = ctx.default_guest_cpus();
+    let test_topo = CpuTopology::legacy_single_thread_sockets(num_cpus);
 
     let vm = launch_cpuid_test_vm_with_topo(
         ctx,
@@ -701,5 +736,5 @@ async fn guest_smbios_legacy_single_thread_sockets(ctx: &TestCtx) {
     )
     .await?;
 
-    check_type4_hardware_thread(&vm, false).await?;
+    check_type4_hardware_thread(&vm, num_cpus, false).await?;
 }

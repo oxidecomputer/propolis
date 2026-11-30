@@ -158,6 +158,14 @@ impl TestCtx {
         self.framework.default_guest_os_kind().await
     }
 
+    /// The default number of vCPUs that PHD test VMs will be started with.
+    ///
+    /// The represented topology of these vCPUs, by default, is
+    /// `CpuTopology::single_socket_smt()`.
+    pub fn default_guest_cpus(&self) -> u16 {
+        self.framework.default_guest_cpus
+    }
+
     /// Indicates whether the disk factory in this framework supports the
     /// creation of Crucible disks. This can be used to skip tests that require
     /// Crucible support.

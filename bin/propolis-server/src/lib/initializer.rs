@@ -51,9 +51,7 @@ use propolis::intr_pins;
 use propolis::vmm::{self, Builder, Machine};
 use propolis::vsock::GuestCid;
 use propolis_api_types::instance::InstanceProperties;
-use propolis_api_types::instance_spec::components::board::{
-    CpuTopology, TopoLeaves,
-};
+use propolis_api_types::instance_spec::components::board::TopoLeaves;
 use propolis_api_types::instance_spec::components::devices::SerialPortNumber;
 use propolis_api_types::instance_spec::{self, SpecKey};
 use propolis_types::{CpuidIdent, CpuidVendor};
@@ -1351,7 +1349,21 @@ impl MachineInitializer<'_> {
 
         let has_smt = self.spec.board.cpu_topology.has_smt;
         let thread_count = num_cpus;
-        let core_count = if has_smt { num_cpus / 2 } else { num_cpus };
+        // Note that propolis-server checks more than just has_smt, unlike
+        // propolis-standalone.  Before CPU topologies were configurable, Type 4
+        // tables happened to omit HARDWARE_THREAD, even if `has_smt` was set.
+        // Likewise, the core count did not reflect SMT, even if we hoped CPUID
+        // would.  This happened to be fine in an Oxide rack, because the
+        // initial topology also happened to be single (non-SMT) threads
+        // per-socket. Conversely, this was wrong on Intel, where the guest
+        // topology was one socket with SMT, but these details were not
+        // reflected in the SMBIOS Type 4 table.
+        //
+        // At some point we will likely alter the meaning of has_smt in specs so
+        // that this bool can be taken as-is (see Propolis#1265 at the least)
+        let non_legacy_smt =
+            has_smt && !self.spec.board.has_legacy_cpu_topology();
+        let core_count = if non_legacy_smt { num_cpus / 2 } else { num_cpus };
 
         let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
@@ -1370,17 +1382,7 @@ impl MachineInitializer<'_> {
             ..Default::default()
         };
 
-        // Note that propolis-server checks more than just has_smt, unlike
-        // propolis-standalone.  Before CPU topologies were configurable, Type 4
-        // tables happened to omit HARDWARE_THREAD, even if `has_smt` was set.
-        // This happened to be fine in an Oxide rack, because the initial
-        // topology also happened to be single (non-SMT) threads per-socket.
-        // Conversely, this was wrong on Intel, where the guest topology was one
-        // socket with SMT, but bit omitted in SMBIOS Type 4 tables.
-        //
-        // At some point we will likely alter the meaning of has_smt in specs so
-        // that this bool can be taken as-is (see Propolis#1265 at the least)
-        if has_smt && !self.spec.board.has_legacy_cpu_topology() {
+        if non_legacy_smt {
             smb_type4.proc_characteristics |=
                 type4::Characteristics::HARDWARE_THREAD;
         }
@@ -1658,14 +1660,13 @@ impl MachineInitializer<'_> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
         let cpus = self.spec.board.cpus;
-        let cpus_per_socket = if self.spec.board.cpu_topology
-            == CpuTopology::legacy_single_thread_sockets(cpus)
-        {
+        let cpus_per_socket = if self.spec.board.has_legacy_cpu_topology() {
             // This .. unfortunate .. lie is temporary to preserve the initial
             // virtual platform's topology. The specializer was run with
             // num_vcpu set to `board.cpus`, but all topology leaves were left
             // unspecialized. The consequence of this is leaf 1 EBX would report
-            // all processors, but all other topology information would report a
+            // all processors, and leaf 8000001D would report an L3 shared by
+            // vCPU-many cores, while other topology information would report a
             // single logical processor per socket.
             //
             // This is a bug and should be fixed in a new rev of the `Initial`
