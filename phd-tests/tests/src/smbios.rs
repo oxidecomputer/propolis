@@ -4,7 +4,7 @@
 
 use phd_framework::TestVm;
 use phd_testcase::*;
-use propolis_client::instance_spec::{CpuTopology, TopoLeaves};
+use propolis_client::instance_spec::CpuTopology;
 
 async fn check_type4_hardware_thread(
     vm: &TestVm,
@@ -94,16 +94,8 @@ async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
 #[phd_testcase]
 async fn guest_smbios_single_socket_no_smt(ctx: &TestCtx) {
     let num_cpus = ctx.default_guest_cpus();
-    let test_topo = CpuTopology {
-        has_smt: false,
-        sockets: 1,
-        topo_leaves: TopoLeaves {
-            std_4: true,
-            std_b: true,
-            ext_8: true,
-            ext_1e: true,
-        },
-    };
+    let mut test_topo = CpuTopology::single_socket_smt();
+    test_topo.has_smt = false;
 
     // This is unconditional, and you'd think to just make phd_skip!()
     // top-level. It's hard to avoid unused code warnings from the macro

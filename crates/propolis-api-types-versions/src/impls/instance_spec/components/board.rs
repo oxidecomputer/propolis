@@ -21,8 +21,8 @@ impl CpuTopology {
             sockets,
             // The initial CPU topology as presented was even funkier than
             // simply "vCPU-many single-thread sockets"; we would report SMT
-            // (above), but clear topology information from CPUID leaves Bh and
-            // 8000_001Eh.
+            // (above), pass a pre-defined leaf Ext8 as-is, if set, but clear
+            // topology information from CPUID leaves Bh and 8000_001Eh.
             //
             // Intel-only CPUID leaf 4h would be specialized when this initial
             // CPU topology was the default - it is only included here for
@@ -31,9 +31,10 @@ impl CpuTopology {
             // has no bearing on the behavior of an Oxide rack's VMs.
             topo_leaves: TopoLeaves {
                 std_4: TopoAction::Specialize,
-                std_b: TopoAction::Ignore,
+                std_b: TopoAction::Clear,
+                std_1f: TopoAction::Clear,
                 ext_8: TopoAction::Ignore,
-                ext_1e: TopoAction::Ignore,
+                ext_1e: TopoAction::Clear,
             },
         }
     }
@@ -45,6 +46,8 @@ impl CpuTopology {
             topo_leaves: TopoLeaves {
                 std_4: TopoAction::Specialize,
                 std_b: TopoAction::Specialize,
+                // This Intel-only leaf is not yet supported for specializing.
+                std_1f: TopoAction::Clear,
                 ext_8: TopoAction::Specialize,
                 ext_1e: TopoAction::Specialize,
             },

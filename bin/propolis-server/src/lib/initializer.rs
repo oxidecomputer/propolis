@@ -1660,11 +1660,12 @@ impl MachineInitializer<'_> {
         // in ad-hoc use, propolis-cli, etc)
         let mut topo_actions = TopoActions::new();
 
-        let TopoLeaves { std_4, std_b, ext_8, ext_1e } =
+        let TopoLeaves { std_4, std_b, std_1f, ext_8, ext_1e } =
             self.spec.board.cpu_topology.topo_leaves;
 
         topo_actions.update(std_4, TopoKind::Std4);
         topo_actions.update(std_b, TopoKind::StdB);
+        topo_actions.update(std_1f, TopoKind::Std1F);
         topo_actions.update(ext_8, TopoKind::Ext8);
         topo_actions.update(ext_1e, TopoKind::Ext1E);
         Ok(topo_actions)
