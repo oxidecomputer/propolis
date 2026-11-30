@@ -51,7 +51,9 @@ use propolis::intr_pins;
 use propolis::vmm::{self, Builder, Machine};
 use propolis::vsock::GuestCid;
 use propolis_api_types::instance::InstanceProperties;
-use propolis_api_types::instance_spec::components::board::TopoLeaves;
+use propolis_api_types::instance_spec::components::board::{
+    CpuTopology, TopoLeaves,
+};
 use propolis_api_types::instance_spec::components::devices::SerialPortNumber;
 use propolis_api_types::instance_spec::{self, SpecKey};
 use propolis_types::{CpuidIdent, CpuidVendor};
@@ -1656,13 +1658,29 @@ impl MachineInitializer<'_> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
         let cpus = self.spec.board.cpus;
-        let sockets = self.spec.board.cpu_topology.sockets;
-        if !cpus.is_multiple_of(sockets) {
-            return Err(MachineInitError::UnsupportedCpuConfig(
-                "vCPUs do not evenly divide into sockets",
-            ));
-        }
-        let cpus_per_socket = cpus / sockets;
+        let cpus_per_socket = if self.spec.board.cpu_topology
+            == CpuTopology::legacy_single_thread_sockets(cpus)
+        {
+            // This .. unfortunate .. lie is temporary to preserve the initial
+            // virtual platform's topology. The specializer was run with
+            // num_vcpu set to `board.cpus`, but all topology leaves were left
+            // unspecialized. The consequence of this is leaf 1 EBX would report
+            // all processors, but all other topology information would report a
+            // single logical processor per socket.
+            //
+            // This is a bug and should be fixed in a new rev of the `Initial`
+            // virtual platform, probably by making leaf 1 a "normal" topology
+            // leaf like 4, B, and others.
+            cpus
+        } else {
+            let sockets = self.spec.board.cpu_topology.sockets;
+            if !cpus.is_multiple_of(sockets) {
+                return Err(MachineInitError::UnsupportedCpuConfig(
+                    "vCPUs do not evenly divide into sockets",
+                ));
+            }
+            cpus / sockets
+        };
 
         for vcpu in self.machine.vcpus.iter() {
             // Report that the guest is running on bhyve.
