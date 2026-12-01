@@ -169,14 +169,24 @@ impl LazyNexusClient {
         self.inner.resolver.lookup_socket_v6(ServiceName::Nexus).await
     }
 
-    pub async fn get(&self) -> Result<NexusClient, ResolveError> {
+    pub async fn get(&self) -> Result<NexusClient, LazyNexusClientError> {
         let address = self.get_ip().await?;
 
         Ok(NexusClient::new(
             &format!("http://{address}"),
             self.inner.log.clone(),
-        ))
+        )?)
     }
+}
+
+/// Errors that can occur when obtaining a [`NexusClient`] from a
+/// [`LazyNexusClient`].
+#[derive(Debug, thiserror::Error)]
+pub enum LazyNexusClientError {
+    #[error("failed to resolve Nexus address")]
+    Resolve(#[from] ResolveError),
+    #[error("failed to build Nexus client")]
+    Build(#[from] reqwest::Error),
 }
 
 // Use our local address as basis for calculating a Nexus endpoint,
