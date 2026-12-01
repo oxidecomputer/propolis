@@ -983,12 +983,14 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         .and_then(|e| cpuid::parse_brand_string(e).ok())
         .unwrap_or("".to_string());
 
-    let num_cpus: u8 = params.num_cpus.try_into().map_err(|_| {
-        anyhow::anyhow!("SMBIOS tables cannot yet express >255 CPUs")
-    })?;
+    let thread_count = params.num_cpus;
+    let core_count =
+        if params.has_smt { thread_count / 2 } else { thread_count };
 
-    let thread_count = num_cpus;
-    let core_count = if params.has_smt { num_cpus / 2 } else { num_cpus };
+    // XXX(luqman): We saturate the existing fields but put the real counts in
+    // SMBIOS Type 4 Extended Fields (v3.0+)
+    let thread_count = u8::try_from(thread_count).unwrap_or(u8::MAX);
+    let core_count = u8::try_from(core_count).unwrap_or(u8::MAX);
 
     let mut smb_type4 = smbios::table::Type4 {
         socket_designation: "CPU 0".try_into().unwrap(),
