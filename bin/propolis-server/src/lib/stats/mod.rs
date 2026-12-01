@@ -184,18 +184,22 @@ pub fn start_oximeter_server(
     Server::with_registry(registry.clone(), &config)
 }
 
-/// Create an object that can be used to sample kstat-based metrics.
-pub(crate) fn create_kstat_sampler(
-    log: &Logger,
-    spec: &Spec,
-) -> Option<KstatSampler> {
-    let kstat_limit = usize::try_from(
+/// Compute the maximum number of samples the kstat sampler will buffer for
+/// each kstat-based target tracked for this VM.
+pub(crate) fn kstat_sample_limit(spec: &Spec) -> usize {
+    usize::try_from(
         (u32::from(spec.board.cpus) * KSTAT_LIMIT_PER_VCPU)
             + (spec.nics.len() as u32 * SAMPLE_BUFFER),
     )
-    .unwrap();
+    .unwrap()
+}
 
-    match KstatSampler::with_sample_limit(log, kstat_limit) {
+/// Create an object that can be used to sample kstat-based metrics.
+///
+/// Note that the limit on the number of buffered samples is set per-target,
+/// when each target is added to the sampler. See [`kstat_sample_limit`].
+pub(crate) fn create_kstat_sampler(log: &Logger) -> Option<KstatSampler> {
+    match KstatSampler::new(log) {
         Ok(sampler) => Some(sampler),
         Err(e) => {
             slog::error!(
@@ -215,6 +219,7 @@ pub(crate) async fn track_vcpu_kstats(
     log: &Logger,
     _: &KstatSampler,
     _: &VirtualMachine,
+    _: usize,
 ) {
     slog::error!(log, "vCPU stats are not supported on this platform");
 }
@@ -225,9 +230,11 @@ pub(crate) async fn track_vcpu_kstats(
     log: &Logger,
     sampler: &KstatSampler,
     virtual_machine: &VirtualMachine,
+    n_max_samples: usize,
 ) {
     let details = oximeter_instruments::kstat::CollectionDetails::never(
         VCPU_KSTAT_INTERVAL,
+        n_max_samples,
     );
     if let Err(e) = sampler.add_target(virtual_machine.clone(), details).await {
         slog::error!(
@@ -246,6 +253,7 @@ pub(crate) async fn track_network_interface_kstats(
     _: &KstatSampler,
     _: &VirtualMachine,
     _: NetworkInterfaceIds,
+    _: usize,
 ) {
     slog::error!(
         log,
@@ -260,10 +268,12 @@ pub(crate) async fn track_network_interface_kstats(
     sampler: &KstatSampler,
     virtual_machine: &VirtualMachine,
     interface_ids: NetworkInterfaceIds,
+    n_max_samples: usize,
 ) {
     let nics = InstanceNetworkInterfaces::new(virtual_machine, &interface_ids);
     let details = oximeter_instruments::kstat::CollectionDetails::never(
         NETWORK_INTERFACE_SAMPLE_INTERVAL,
+        n_max_samples,
     );
     if let Err(e) = sampler.add_target(nics, details).await {
         let network_interface_ids = interface_ids
