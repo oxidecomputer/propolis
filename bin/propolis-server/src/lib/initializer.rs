@@ -12,8 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::serial::Serial;
 use crate::spec::{self, Spec, StorageBackend, StorageDevice};
 use crate::stats::{
-    track_network_interface_kstats, track_vcpu_kstats, BlockMetrics,
-    VirtualDisk, VirtualMachine,
+    kstat_sample_limit, track_network_interface_kstats, track_vcpu_kstats,
+    BlockMetrics, VirtualDisk, VirtualMachine,
 };
 use crate::vm::{
     BlockBackendMap, CrucibleBackendMap, DeviceMap, NetworkInterfaceIds,
@@ -1076,6 +1076,7 @@ impl MachineInitializer<'_> {
                 sampler,
                 &self.stats_vm,
                 interface_ids.unwrap(),
+                kstat_sample_limit(self.spec),
             )
             .await
         }
@@ -1651,7 +1652,13 @@ impl MachineInitializer<'_> {
             );
         }
         if let Some(sampler) = self.kstat_sampler.as_ref() {
-            track_vcpu_kstats(&self.log, sampler, &self.stats_vm).await;
+            track_vcpu_kstats(
+                &self.log,
+                sampler,
+                &self.stats_vm,
+                kstat_sample_limit(self.spec),
+            )
+            .await;
         }
         Ok(())
     }

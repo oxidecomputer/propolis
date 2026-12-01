@@ -81,20 +81,20 @@ p9ds = { git = "https://github.com/oxidecomputer/p9fs" }
 softnpu = { git = "https://github.com/oxidecomputer/softnpu" }
 
 # Omicron-related
-internal-dns-resolver = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
-internal-dns-types = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
-nexus-client = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
-omicron-common = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
+internal-dns-resolver = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16" }
+internal-dns-types = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16" }
+nexus-client = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16" }
+omicron-common = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16" }
 omicron-zone-package = "0.12.2"
 openapi-lint = { git = "https://github.com/oxidecomputer/openapi-lint", branch = "main" }
-oximeter-instruments = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162", default-features = false, features = ["kstat"] }
-oximeter-producer = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
-oximeter = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
-sled-agent-client = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
+oximeter-instruments = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16", default-features = false, features = ["kstat"] }
+oximeter-producer = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16" }
+oximeter = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16" }
+sled-agent-client = { git = "https://github.com/oxidecomputer/omicron", rev = "cfcc13d2f570443d0235f5087014207843413c16" }
 
 # Crucible
-crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
-crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
+crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "250eb5f55720c4e03dcc21416ff7fb0503e89283" }
+crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "250eb5f55720c4e03dcc21416ff7fb0503e89283" }
 
 # Attestation
 oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "103292cacdcbae2912f49096ee2068c219fae2cc", default-features = false }
@@ -140,7 +140,7 @@ hyper = "1.0"
 linkme = "0.3.33"
 iddqd = "0.3"
 itertools = "0.13.0"
-kstat-rs = "0.2.4"
+kstat-rs = "0.2.5"
 lazy_static = "1.4"
 libc = "0.2"
 mockall = "0.12"
@@ -155,7 +155,7 @@ paste = "1.0.15"
 pin-project-lite = "0.2.13"
 proc-macro2 = "1.0"
 proc-macro-error = "1"
-progenitor = "0.16.0"
+progenitor = "0.16.1"
 progenitor-client = "0.16.0"
 proptest = "1.5.0"
 quote = "1.0"
