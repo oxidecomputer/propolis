@@ -541,6 +541,10 @@ unsafe fn ioctl(
 #[repr(u32)]
 #[derive(Copy, Clone)]
 pub enum ApiVersion {
+    /// Adjust some ioctls and repurpose `VM_SET_X2APIC_STATE` in support of
+    /// generally guest-usable x2APICs.
+    V20 = 20,
+
     /// `VM_GET_CPUS` accepts a set of any size up to a page, and fails with
     /// `ERANGE` if the set is too small to hold every member
     V19 = 19,
@@ -594,7 +598,7 @@ pub enum ApiVersion {
 }
 impl ApiVersion {
     pub const fn current() -> Self {
-        Self::V19
+        Self::V20
     }
 }
 
