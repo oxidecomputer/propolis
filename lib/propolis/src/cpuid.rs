@@ -229,6 +229,10 @@ impl Specializer {
     }
 
     fn fix_cpu_topo(&self, set: &mut CpuidSet) -> Result<(), SpecializeError> {
+        // APM volume 3, "CPUID Fn8000_0008_ECX Size Identifiers". Mask of both
+        // ApicIdSize and NC.
+        const EXT8_ECX_TOPO_FIELDS_MASK: u32 = 0x00_00_f0_ff;
+
         // The number of logical threads available to the guest.
         let num_vcpu = u32::from(self.num_vcpu.get());
 
@@ -299,10 +303,7 @@ impl Specializer {
                         // EBX may be interesting.
                         let leaf_ident = CpuidIdent::leaf(0x8000_0008);
                         if let Some(features) = set.get_mut(leaf_ident) {
-                            // APM volume 3, "CPUID Fn8000_0008_ECX Size
-                            // Identifiers". Mask of both ApicIdSize and NC.
-                            const TOPO_FIELDS_MASK: u32 = 0x00_00_f0_ff;
-                            features.ecx &= !TOPO_FIELDS_MASK;
+                            features.ecx &= !EXT8_ECX_TOPO_FIELDS_MASK;
                         }
                     }
                     TopoKind::Ext1E => {
@@ -513,7 +514,7 @@ impl Specializer {
                     let ext_8h = set
                         .get_mut(ext_features)
                         .expect("leaf to specialize exists");
-                    ext_8h.ecx &= !0xff;
+                    ext_8h.ecx &= !EXT8_ECX_TOPO_FIELDS_MASK;
                     if num_vcpu >= 256 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,

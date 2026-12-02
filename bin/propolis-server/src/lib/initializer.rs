@@ -1387,7 +1387,16 @@ impl MachineInitializer<'_> {
         // that this bool can be taken as-is (see Propolis#1265 at the least)
         let non_legacy_smt =
             has_smt && !self.spec.board.has_legacy_cpu_topology();
-        let core_count = if non_legacy_smt { num_cpus / 2 } else { num_cpus };
+        let core_count = if non_legacy_smt {
+            if !num_cpus.is_multiple_of(2) {
+                return Err(MachineInitError::UnsupportedCpuConfig(
+                    "SMT requires an even number of vCPUs",
+                ));
+            }
+            num_cpus / 2
+        } else {
+            num_cpus
+        };
 
         let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
@@ -1720,13 +1729,10 @@ impl MachineInitializer<'_> {
             let specialized = propolis::cpuid::Specializer::new(
                 NonZeroU16::new(cpus_per_socket).unwrap(),
             )
-            .with_cpu_topo(
-                has_smt,
-                topo_actions.leaves_to_set.clone().into_iter(),
-            )
+            .with_cpu_topo(has_smt, topo_actions.leaves_to_set.iter().copied())
             .with_vcpuid(vcpu.id)
             .with_cache_topo()
-            .clear_cpu_topo(topo_actions.leaves_to_clear.clone().into_iter())
+            .clear_cpu_topo(topo_actions.leaves_to_clear.iter().copied())
             .execute(set)
             .map_err(|e| {
                 MachineInitError::CpuidSpecializationFailed(vcpu.id, e)
