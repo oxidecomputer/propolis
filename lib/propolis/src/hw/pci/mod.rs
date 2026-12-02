@@ -299,13 +299,14 @@ pub type LintrCfg = (INTxPinID, Arc<dyn IntrPin>);
 
 pub trait Endpoint: Send + Sync {
     fn attach(&self, attachment: bus::Attachment);
-    fn cfg_rw(&self, op: RWOp<'_, '_>);
-    fn bar_rw(&self, bar: BarN, rwo: RWOp);
-
+    fn detach(&self) -> Option<bus::Attachment> {
+        return None;
+    }
     fn is_hotpluggable(&self) -> bool {
         false
     }
-    fn detach(&self) {}
+    fn cfg_rw(&self, op: RWOp<'_, '_>);
+    fn bar_rw(&self, bar: BarN, rwo: RWOp);
 }
 
 fn cfg_addr_parse(addr: u32) -> Option<(Bdf, u8)> {

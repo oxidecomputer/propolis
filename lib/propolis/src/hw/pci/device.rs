@@ -2,7 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::future::Future;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Condvar, Mutex, MutexGuard,
+};
+
+use tokio::sync::Notify;
 
 use super::bar::{BarDefine, Bars};
 use super::bits::*;
@@ -80,12 +86,19 @@ impl<D: Device + Send + Sync + 'static> Endpoint for D {
         self.device_state().attach(attachment);
         self.attach();
     }
-    fn detach(&self) {
+    fn detach(&self) -> Option<bus::Attachment> {
         self.detach();
-        self.device_state().detach();
+        self.device_state().detach()
     }
     fn cfg_rw(&self, mut rwo: RWOp) {
         let ds = self.device_state();
+        let Some(_g) = ds.io_gate.enter() else {
+            if let RWOp::Read(ro) = rwo {
+                ro.fill(0xff);
+            };
+            return;
+        };
+
         ds.cfg_space.process(&mut rwo, |id, mut rwo| match id {
             CfgReg::Std => {
                 STD_CFG_MAP.process(&mut rwo, |id, rwo| match rwo {
@@ -99,6 +112,13 @@ impl<D: Device + Send + Sync + 'static> Endpoint for D {
     }
     fn bar_rw(&self, bar: BarN, rwo: RWOp) {
         let ds = self.device_state();
+        let Some(_g) = ds.io_gate.enter() else {
+            if let RWOp::Read(ro) = rwo {
+                ro.fill(0xff);
+            };
+            return;
+        };
+
         if let Some(msix) = ds.msix_cfg.as_ref() {
             if msix.bar_match(bar) {
                 msix.bar_rw(rwo, |info| ds.notify_msi_update(self, info));
@@ -266,6 +286,7 @@ pub struct DeviceState {
     cfg_space: RegMap<CfgReg>,
     msix_cfg: Option<Arc<MsixCfg>>,
     caps: Vec<Cap<u32>>,
+    io_gate: Arc<IoGate>,
 
     pub acc_mem: MemAccessor,
     // MSI accessor remains "hidden" behind MsixCfg machinery
@@ -297,6 +318,7 @@ impl DeviceState {
             cfg_space,
             msix_cfg,
             caps,
+            io_gate: Arc::new(IoGate::new()),
 
             acc_mem: MemAccessor::new_orphan(),
             acc_msi,
@@ -655,6 +677,16 @@ impl DeviceState {
             }
         }
     }
+    pub fn pause(&self) {
+        self.io_gate.close();
+    }
+    pub fn resume(&self) {
+        self.io_gate.open();
+    }
+    pub fn paused(&self) -> impl Future<Output = ()> + Send + 'static {
+        let gate = Arc::clone(&self.io_gate);
+        async move { gate.wait().await }
+    }
     fn attach(&self, attachment: bus::Attachment) {
         let mut state = self.state.lock().unwrap();
         let _old = state.attach.replace(attachment);
@@ -663,14 +695,14 @@ impl DeviceState {
         attach.acc_mem.adopt(&self.acc_mem, None);
         attach.acc_msi.adopt(&self.acc_msi, None);
     }
-    fn detach(&self) {
+    fn detach(&self) -> Option<bus::Attachment> {
         let Some(attach) = self.state.lock().unwrap().attach.take() else {
-            return;
+            return None;
         };
         if let Some((_id, pin)) = attach.lintr_cfg() {
             pin.deassert();
         }
-        drop(attach);
+        Some(attach)
     }
     pub fn lintr_pin(&self) -> Option<Arc<dyn IntrPin>> {
         let state = self.state.lock().unwrap();
@@ -764,6 +796,58 @@ impl MigrateMulti for DeviceState {
         _ctx: &MigrateCtx,
     ) -> Result<(), MigrateStateError> {
         self.import(offer.take()?)
+    }
+}
+
+const IO_GATE_CLOSED: u64 = 1 << 63;
+
+struct IoGate {
+    state: AtomicU64,
+    notify: Notify,
+}
+impl IoGate {
+    fn new() -> Self {
+        Self { state: 0.into(), notify: Notify::new() }
+    }
+
+    fn enter(&self) -> Option<IoGateGuard<'_>> {
+        let prev = self.state.fetch_add(1, Ordering::AcqRel);
+        if prev & IO_GATE_CLOSED != 0 {
+            self.exit();
+            return None;
+        }
+        Some(IoGateGuard(self))
+    }
+
+    fn exit(&self) {
+        let prev = self.state.fetch_sub(1, Ordering::AcqRel);
+        if prev == IO_GATE_CLOSED | 1 {
+            self.notify.notify_waiters();
+        }
+    }
+
+    fn close(&self) {
+        self.state.fetch_or(IO_GATE_CLOSED, Ordering::AcqRel);
+    }
+
+    fn open(&self) {
+        self.state.fetch_and(!IO_GATE_CLOSED, Ordering::AcqRel);
+    }
+
+    async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.state.load(Ordering::Acquire) == IO_GATE_CLOSED {
+                return;
+            }
+            notified.await
+        }
+    }
+}
+struct IoGateGuard<'a>(&'a IoGate);
+impl Drop for IoGateGuard<'_> {
+    fn drop(&mut self) {
+        self.0.exit()
     }
 }
 
@@ -1413,6 +1497,78 @@ pub(crate) mod test {
         // 4k for entries + 4k PBA
         let (_cfg, bar_size) = MsixCfg::new(256, BarN::BAR1);
         assert_eq!(bar_size, 8192);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn io_gate() {
+        let gate = Arc::new(IoGate::new());
+        let notify_enter = Arc::new(Notify::new());
+        let notify_exit = Arc::new(Notify::new());
+
+        // Run thread that will enter the gate.
+        let enter_gate = || {
+            let gate = gate.clone();
+            let notify_enter = notify_enter.clone();
+            let notify_exit = notify_exit.clone();
+            tokio::spawn(async move {
+                let Some(_g) = gate.enter() else { return };
+                notify_enter.notify_waiters();
+                notify_exit.notified().await;
+            });
+        };
+
+        // Wait for threads to enter the gate.
+        for _ in 0..3 {
+            let notified_enter = notify_enter.notified();
+            enter_gate();
+            notified_enter.await;
+        }
+
+        // Verify gate is in use.
+        let sleep = tokio::time::sleep(tokio::time::Duration::from_millis(50));
+        tokio::pin!(sleep);
+        tokio::select! {
+            _ = gate.wait() => {
+                unreachable!("gate should be in use");
+            }
+            _ = &mut sleep => {
+                // Gate is in use, proceed with test.
+            }
+        }
+
+        // Close the gate. Can't enter it anymore.
+        gate.close();
+        let g = gate.enter();
+        assert!(g.is_none());
+
+        // Gate is still in use, even after close.
+        sleep.as_mut().reset(
+            tokio::time::Instant::now()
+                + tokio::time::Duration::from_millis(50),
+        );
+        tokio::select! {
+            _ = gate.wait() => {
+                unreachable!("gate should be in use");
+            }
+            _ = &mut sleep => {
+                // Gate is in use, proceed with test.
+            }
+        }
+
+        // Notify threads to exit the gate.
+        notify_exit.notify_waiters();
+        sleep.as_mut().reset(
+            tokio::time::Instant::now()
+                + tokio::time::Duration::from_millis(50),
+        );
+        tokio::select! {
+            _ = gate.wait() => {
+                // Gate is no longer in use, proceed with test.
+            }
+            _ = &mut sleep => {
+                unreachable!("gate should not be in use")
+            }
+        }
     }
 
     /// For a given [Device], perform reads of the entire PCI cfg space, 4-bytes

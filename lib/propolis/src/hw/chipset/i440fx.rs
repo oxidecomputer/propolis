@@ -1253,4 +1253,17 @@ mod test {
 
         cfg_write(pm.as_ref() as &dyn Endpoint);
     }
+
+    #[test]
+    fn pci_detach() {
+        let hdl = Arc::new(VmmHdl::new_test(0).unwrap());
+        let scaffold = Scaffold::new();
+        let topo = scaffold.basic_topo();
+
+        let hb = I440FxHostBridge::create(
+            topo.clone(),
+            Opts { enable_pcie: false, power_pin: None, reset_pin: None },
+        );
+        topo_attach(&topo, hb.clone());
+    }
 }

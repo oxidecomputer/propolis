@@ -1330,7 +1330,7 @@ impl PciNvme {
         let cq = state.get_admin_cq()?;
 
         let Some(mem) = self.mem_access() else {
-            return Ok(());
+            return Err(NvmeError::MemoryInaccessible);
         };
 
         while let Some((sub, permit, _idx)) = sq.pop() {
@@ -1495,15 +1495,22 @@ impl Lifecycle for PciNvme {
     }
 
     fn pause(&self) {
+        self.pci_state.pause();
         self.block_attach.pause();
     }
 
     fn resume(&self) {
         self.block_attach.resume();
+        self.pci_state.resume();
     }
 
     fn paused(&self) -> BoxFuture<'static, ()> {
-        Box::pin(self.block_attach.none_processing())
+        let backend_io = self.block_attach.none_processing();
+        let pending_io = self.pci_state.paused();
+        Box::pin(async move {
+            pending_io.await;
+            backend_io.await;
+        })
     }
 
     fn migrate(&self) -> Migrator<'_> {
