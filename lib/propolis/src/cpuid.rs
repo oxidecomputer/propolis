@@ -146,26 +146,38 @@ impl Specializer {
             }
         }
 
-        // logical CPU count (if SMT is enabled)
-        if self.has_smt {
-            if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
-                ent.edx |= (0x1 << 28);
-                // bits 23:16 contain max IDs for logical CPUs in package
-                // TODO: what is in this leaf when `num_vcpu` saturates u8?
-                let logical_procs: u8 =
-                    self.num_vcpu.get().try_into().map_err(|_| {
-                        SpecializeError::IncompatibleTopology {
-                            leaf: 1,
-                            value: self.num_vcpu.get() as u32,
-                            why: Some(
-                                "Don't know how to set CPUID leaf 1 processor \
-                                 count if there are more than 254 threads!",
-                            ),
-                        }
-                    })?;
-                ent.ebx &= !0xff0000;
-                ent.ebx |= u32::from(logical_procs) << 16;
-            }
+        if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
+            // The "HTT" bit, which some documents have in the past called
+            // "Hyper-Threading Technology". It turns out this bit actually has
+            // almost nothing to do with HyperThreading or SMT generally - it
+            // instead communicates if the package *might* support more than one
+            // logical processor.
+            //
+            // This is functionally always set, and when it is set an operating
+            // system will discover that there is only one logical processor in
+            // .. many ways, including via leaf 1's LogicalProcessorCount being
+            // one.
+            //
+            // If a processor does *not* have SMT enabled, other leaves (Std4,
+            // Ext1E) will instead simply read as L1/L2 caches inhabited by one
+            // core, rather than two.
+            const HTT: u32 = 0x1 << 28;
+            ent.edx |= (HTT);
+            // bits 23:16 contain max IDs for logical CPUs in package
+            // TODO: what is in this leaf when `num_vcpu` saturates u8?
+            let logical_procs: u8 =
+                self.num_vcpu.get().try_into().map_err(|_| {
+                    SpecializeError::IncompatibleTopology {
+                        leaf: 1,
+                        value: self.num_vcpu.get() as u32,
+                        why: Some(
+                            "Don't know how to set CPUID leaf 1 processor \
+                             count if there are more than 254 threads!",
+                        ),
+                    }
+                })?;
+            ent.ebx &= !0xff0000;
+            ent.ebx |= u32::from(logical_procs) << 16;
         }
 
         Ok(set)
@@ -395,40 +407,52 @@ impl Specializer {
                         return Err(SpecializeError::MissingVcpuId);
                     };
 
-                    if self.has_smt {
-                        set.insert(
-                            CpuidIdent::subleaf(leaf, 0),
-                            CpuidValues {
-                                eax: 0x1,
-                                ebx: 0x2,
-                                ecx: 0x100,
-                                edx: vcpuid,
-                            },
-                        );
+                    let (smt_shift, threads_per_core) = if self.has_smt {
+                        (1, 2)
                     } else {
-                        // We notionally want to insert a leaf like
-                        // CpuidValues {
-                        //     eax: 0x0,
-                        //     ebx: 0x1,
-                        //     ecx: 0x100,
-                        //     edx: vcpuid,
-                        // }
-                        // here, but EAX=0 implies the leaf is invalid, rather
-                        // than the desired "shift x2APIC ID right by 0 to get
-                        // to the topology ID of processor cores"
+                        // Note that setting smt_shift=0 here means that
+                        // leaf B.0 EAX will be all-zero. The APM and SDM both
+                        // say that querying an invalid leaf returns EAX=0, but
+                        // neither document says that EAX=0 itself implies an
+                        // invalid leaf. The SDM *does* state that EBX[15:0]=0
+                        // implies an invalid leaf.
                         //
-                        // The question here is: what does this leaf look like
-                        // with hyperthreading disabled? Does this leaf return 0
-                        // in EAX implying that it is invalid, or is it 1, with
-                        // x2APIC IDs skipping every other entry for the
-                        // disabled SMT siblings? Whatever hardware does here is
-                        // least likely to surprise guest OSes.
+                        // For AMD's part, PPRs and CPUID dumps online agree
+                        // about hardware behavior: if SMT is disabled, subleaf
+                        // 1 returns 0 for `smt_shift`.
+                        (0, 1)
+                    };
+
+                    // The defined bits in leaf B EAX and EBX agree across Intel
+                    // and AMD, but the exact names differ.
+                    //
+                    // From Intel:
+                    // * EAX[4:0] is SHIFT_COUNT,
+                    // * EBX[15:0] is NEXT_LEVEL_NUM_LP
+                    // From AMD, subleaves are documented individually; ECX=0:
+                    // * EAX[4:0] is ThreadMaskWidth,
+                    // * EBX[15:0] is NumLogProc
+                    //
+                    // Not that it's likely the hardcoded SMT topologies above
+                    // will change, but..
+                    if smt_shift > 0x1f || threads_per_core > u16::MAX as u32 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
-                            value: num_vcpu,
-                            why: Some("Leaf B.1 would have EAX=0"),
+                            value: threads_per_core,
+                            why: Some("Leaf B.0 would have invalid SMT params"),
                         });
                     }
+
+                    set.insert(
+                        CpuidIdent::subleaf(leaf, 0),
+                        CpuidValues {
+                            eax: smt_shift,
+                            ebx: threads_per_core,
+                            ecx: 0x100,
+                            edx: vcpuid,
+                        },
+                    );
+
                     // TODO: Not wholly clear if we should just set this to
                     // `ceil(log2(num_vcpu))` (which should guarantee that the
                     // VM is conceptually one socket) or set this to 7 or 8 like
