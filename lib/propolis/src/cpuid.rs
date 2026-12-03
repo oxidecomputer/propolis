@@ -57,7 +57,6 @@ pub struct Specializer {
     has_smt: bool,
     cpu_topo_populate: BTreeSet<TopoKind>,
     cpu_topo_clear: BTreeSet<TopoKind>,
-    do_cache_topo: bool,
 }
 impl Specializer {
     pub fn new(count: NonZeroU16) -> Self {
@@ -67,7 +66,6 @@ impl Specializer {
             has_smt: false,
             cpu_topo_populate: BTreeSet::new(),
             cpu_topo_clear: BTreeSet::new(),
-            do_cache_topo: false,
         }
     }
 
@@ -108,27 +106,12 @@ impl Specializer {
         Self { cpu_topo_clear, ..self }
     }
 
-    /// Update cache topology information for specified vCPU count and SMT
-    /// capabilities
-    pub fn with_cache_topo(self) -> Self {
-        Self { do_cache_topo: true, ..self }
-    }
-
     /// Given the attributes and modifiers specified in this [Specializer],
     /// render an updated [CpuidSet] reflecting those data.
     pub fn execute(
         self,
         mut set: CpuidSet,
     ) -> Result<CpuidSet, SpecializeError> {
-        match set.vendor() {
-            CpuidVendor::Amd => {
-                if self.do_cache_topo {
-                    self.fix_amd_cache_topo(&mut set)?;
-                }
-            }
-            _ => {}
-        }
-
         // apply any requested topo info fixups
         self.fix_cpu_topo(&mut set)?;
 
@@ -188,50 +171,13 @@ impl Specializer {
         Ok(set)
     }
 
-    fn fix_amd_cache_topo(
-        &self,
-        set: &mut CpuidSet,
-    ) -> Result<(), SpecializeError> {
-        assert!(self.do_cache_topo);
-        let num = self.num_vcpu.get();
-        for ecx in 0..u32::MAX {
-            match set.get_mut(CpuidIdent::subleaf(0x8000001d, ecx)) {
-                None => break,
-                Some(vals) => {
-                    // bits 7:5 hold the cache level
-                    let visible_count = match ((vals.eax & 0b11100000) >> 5) {
-                        0b001 | 0b010 => {
-                            // L1/L2 shared by SMT siblings
-                            if self.has_smt {
-                                2
-                            } else {
-                                1
-                            }
-                        }
-                        0b011 => {
-                            // L3 shared by all vCPUs
-                            // TODO: segregate by sockets, if configured
-                            u32::from(num)
-                        }
-                        _ => {
-                            // unceremonious handling of unexpected cache levels
-                            return Err(SpecializeError::UnsupportedCacheLevel);
-                        }
-                    };
-                    // the number of logical CPUs (minus 1) sharing this cache
-                    // is stored in bits 25:14
-                    vals.eax &= !(0xfff << 14);
-                    vals.eax |= (visible_count - 1) << 14;
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn fix_cpu_topo(&self, set: &mut CpuidSet) -> Result<(), SpecializeError> {
         // APM volume 3, "CPUID Fn8000_0008_ECX Size Identifiers". Mask of both
         // ApicIdSize and NC.
         const EXT8_ECX_TOPO_FIELDS_MASK: u32 = 0x00_00_f0_ff;
+        // APM volume 3, "CPUID Fn8000_001D_EAX_x[N:0] Cache Properties". Mask
+        // of NumSharingCache.
+        const EXT1D_EAX_NUM_SHARING_CACHE_MASK: u32 = 0x03_ff_c0_00;
 
         // The number of logical threads available to the guest.
         let num_vcpu = u32::from(self.num_vcpu.get());
@@ -304,6 +250,25 @@ impl Specializer {
                         let leaf_ident = CpuidIdent::leaf(0x8000_0008);
                         if let Some(features) = set.get_mut(leaf_ident) {
                             features.ecx &= !EXT8_ECX_TOPO_FIELDS_MASK;
+                        }
+                    }
+                    TopoKind::Ext1D => {
+                        let mut subleaf = 0;
+                        let leaf = TopoKind::Ext1D as u32;
+                        while let Some(entry) =
+                            set.get_mut(CpuidIdent::subleaf(leaf, subleaf))
+                        {
+                            subleaf += 1;
+                            let cache_type = entry.eax & 0b11111;
+
+                            // From the APM: "Null; no more caches."
+                            if cache_type == 0x00 {
+                                break;
+                            }
+
+                            // Whatever NumSharingCache *was*, we've been asked
+                            // to clear it.
+                            entry.eax &= !EXT1D_EAX_NUM_SHARING_CACHE_MASK;
                         }
                     }
                     TopoKind::Ext1E => {
@@ -540,6 +505,83 @@ impl Specializer {
                     }
                     ext_8h.ecx |= apic_id_size << 12;
                 }
+                TopoKind::Ext1D => {
+                    let mut subleaf = 0;
+                    let leaf = TopoKind::Ext1D as u32;
+                    const NUM_SHARING_CACHE_LIM: u32 =
+                        (EXT1D_EAX_NUM_SHARING_CACHE_MASK >> 14) + 1;
+                    while let Some(entry) =
+                        set.get_mut(CpuidIdent::subleaf(leaf, subleaf))
+                    {
+                        subleaf += 1;
+                        let cache_type = entry.eax & 0b11111;
+                        let cache_level = (entry.eax >> 5) & 0b111;
+
+                        // From the APM: "Null; no more caches."
+                        if cache_type == 0x00 {
+                            break;
+                        }
+
+                        let max_cores_sharing_cache = match cache_level {
+                            // CacheType = Level 1 or Level 2
+                            0b001 | 0b010 => 1,
+                            // CacheType = Level 3
+                            0b011 => {
+                                // This is fraught: Propolis and Nexus have an
+                                // implicit agreement that 8000_001D (and
+                                // 8000_0006) describe Zen 3 to Zen 5-like L3
+                                // caches: 8 cores sharing each L3, times SMT.
+                                // The cache-sharing relationship between
+                                // processors is not well-described in any kind
+                                // of VM configuration, for the time being, but
+                                // this happens to be a common factor across all
+                                // of Milan and Turin.
+                                8
+                            }
+                            other => {
+                                return Err(
+                                    SpecializeError::IncompatibleTopology {
+                                        leaf: 0x8000_001d,
+                                        value: other,
+                                        why: Some(
+                                            "Unknown extended cache type",
+                                        ),
+                                    },
+                                );
+                            }
+                        };
+
+                        let max_num_sharing_cache = if self.has_smt {
+                            max_cores_sharing_cache * 2
+                        } else {
+                            max_cores_sharing_cache
+                        };
+
+                        let num_sharing_cache =
+                            std::cmp::min(max_num_sharing_cache, num_vcpu);
+
+                        let shifted_num_sharing_cache = num_sharing_cache << 14;
+
+                        if shifted_num_sharing_cache
+                            & EXT1D_EAX_NUM_SHARING_CACHE_MASK
+                            != 0
+                        {
+                            return Err(
+                                SpecializeError::IncompatibleTopology {
+                                    leaf: 0x8000_001d,
+                                    value: num_sharing_cache,
+                                    why: Some(
+                                        "Computed NumSharingCache beyond what \
+                                        8000_001d can express",
+                                    ),
+                                },
+                            );
+                        }
+
+                        entry.eax &= !EXT1D_EAX_NUM_SHARING_CACHE_MASK;
+                        entry.eax |= shifted_num_sharing_cache;
+                    }
+                }
                 TopoKind::Ext1E => {
                     let id = self.vcpuid.unwrap_or(0) as u32;
                     let mut ebx = 0;
@@ -629,6 +671,8 @@ pub enum TopoKind {
     Std1F = 0x1f,
     /// LEAF 0x80000008 (AMD)
     Ext8 = 0x80000008,
+    /// LEAF 0x8000001D (AMD)
+    Ext1D = 0x8000001d,
     /// LEAF 0x8000001E (AMD)
     Ext1E = 0x8000001e,
 }
@@ -637,10 +681,16 @@ impl TopoKind {
     /// Return an iterator of the CPU topology information that Propolis
     /// supports specializing. This is intended as a "reasonable default" for
     /// CPUID profile specialization.
-    pub fn supported() -> std::array::IntoIter<Self, 4> {
+    pub fn supported() -> std::array::IntoIter<Self, 5> {
         // Topology leaf 1Fh is entirely TODO, so we can't specialize it.
-        [TopoKind::Std4, TopoKind::StdB, TopoKind::Ext8, TopoKind::Ext1E]
-            .into_iter()
+        [
+            TopoKind::Std4,
+            TopoKind::StdB,
+            TopoKind::Ext8,
+            TopoKind::Ext1D,
+            TopoKind::Ext1E,
+        ]
+        .into_iter()
     }
 }
 

@@ -1631,7 +1631,6 @@ fn setup_instance(
             std::num::NonZeroU16::new(cpus_per_socket).unwrap(),
         )
         .with_vcpuid(vcpu.id)
-        .with_cache_topo()
         .clear_cpu_topo(cpuid::TopoKind::iter())
         .with_cpu_topo(has_smt, cpuid::TopoKind::supported())
         .execute(base_profile.clone())
