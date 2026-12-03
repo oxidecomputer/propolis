@@ -24,6 +24,10 @@ pub enum GetHostCpuidError {
 
     #[error("I/O error from bhyve API")]
     BhyveError(#[from] std::io::Error),
+
+    #[cfg(target_os = "linux")]
+    #[error("I/O error from KVM")]
+    KvmError(#[source] std::io::Error),
 }
 
 /// A wrapper around a handle to a bhyve VM that can be used to query bhyve's
@@ -301,8 +305,22 @@ pub enum CpuidSource {
     /// of its CPUs executed CPUID.
     BhyveDefault,
 
+    /// Query KVM for the CPUID values that it can present to a guest.
+    #[cfg(target_os = "linux")]
+    KvmDefault,
+
     /// Execute the CPUID instruction on the host.
     HostCpu,
+}
+
+impl CpuidSource {
+    /// The default values of the hypervisor on this host.
+    pub fn hypervisor_default() -> Self {
+        #[cfg(target_os = "linux")]
+        return Self::KvmDefault;
+        #[cfg(not(target_os = "linux"))]
+        return Self::BhyveDefault;
+    }
 }
 
 /// Queries the supplied `source` for a "complete" set of CPUID values, i.e., a
@@ -320,6 +338,25 @@ pub fn query_complete(
                 vm.allow_x2apic()?;
             }
             Box::new(move |eax, ecx| vm.query(eax, ecx))
+        }
+        #[cfg(target_os = "linux")]
+        CpuidSource::KvmDefault => {
+            use kvm_api::bindings::KVM_CPUID_FLAG_SIGNIFCANT_INDEX;
+            let entries = kvm_api::supported_cpuid()
+                .map_err(GetHostCpuidError::KvmError)?;
+            Box::new(move |eax, ecx| {
+                let found = entries.iter().find(|e| {
+                    e.function == eax
+                        && (e.flags & KVM_CPUID_FLAG_SIGNIFCANT_INDEX == 0
+                            || e.index == ecx)
+                });
+                Ok(found.map_or(CpuidValues::default(), |e| CpuidValues {
+                    eax: e.eax,
+                    ebx: e.ebx,
+                    ecx: e.ecx,
+                    edx: e.edx,
+                }))
+            })
         }
         CpuidSource::HostCpu => {
             Box::new(|eax, ecx| Ok(query(CpuidIdent::subleaf(eax, ecx))))

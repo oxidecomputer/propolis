@@ -94,7 +94,7 @@ fn main() -> anyhow::Result<()> {
     let source = if opts.raw_query {
         cpuid_utils::host::CpuidSource::HostCpu
     } else {
-        cpuid_utils::host::CpuidSource::BhyveDefault
+        cpuid_utils::host::CpuidSource::hypervisor_default()
     };
 
     let mut results = cpuid_utils::host::query_complete(source)?;

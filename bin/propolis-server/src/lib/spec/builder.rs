@@ -120,7 +120,7 @@ impl SpecBuilder {
                 cpuid.vendor,
             ),
             None => cpuid_utils::host::query_complete(
-                cpuid_utils::host::CpuidSource::BhyveDefault,
+                cpuid_utils::host::CpuidSource::hypervisor_default(),
             )?,
         };
 

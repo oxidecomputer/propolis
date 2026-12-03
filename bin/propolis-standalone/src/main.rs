@@ -1605,7 +1605,7 @@ fn setup_instance(
             // this now, because we'll add hypervisor interface leaves and
             // specialize for each vCPU below.
             cpuid_utils::host::query_complete(
-                cpuid_utils::host::CpuidSource::BhyveDefault,
+                cpuid_utils::host::CpuidSource::hypervisor_default(),
             )
             .context("failed to query host cpuid")?
         }

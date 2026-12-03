@@ -11,6 +11,9 @@ propolis_api_types = {workspace = true, optional = true}
 propolis_types.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+kvm_api.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 

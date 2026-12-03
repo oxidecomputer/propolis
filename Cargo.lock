@@ -1249,6 +1249,7 @@ version = "0.0.0"
 dependencies = [
  "bhyve_api 0.0.0",
  "bitflags 2.9.4",
+ "kvm_api",
  "propolis_api_types 0.0.0",
  "propolis_types 0.0.0",
  "proptest",
