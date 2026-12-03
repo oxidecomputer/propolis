@@ -28,7 +28,10 @@ pub enum GetHostCpuidError {
 
 /// A wrapper around a handle to a bhyve VM that can be used to query bhyve's
 /// default CPUID values.
-struct Vm(bhyve_api::VmmFd);
+struct Vm {
+    vm: bhyve_api::VmmFd,
+    bhyve_api_version: u32,
+}
 
 impl Vm {
     fn new() -> Result<Self, GetHostCpuidError> {
@@ -38,6 +41,7 @@ impl Vm {
 
         let ctl = VmmCtlFd::open()?;
         let _ = unsafe { ctl.ioctl(bhyve_api::VMM_CREATE_VM, &mut req) }?;
+        let bhyve_api_version = ctl.api_version()?;
 
         let vm = match VmmFd::open(&name) {
             Ok(vm) => vm,
@@ -48,7 +52,20 @@ impl Vm {
             }
         };
 
-        Ok(Self(vm))
+        Ok(Self { vm, bhyve_api_version })
+    }
+
+    fn api_version(&self) -> u32 {
+        self.bhyve_api_version
+    }
+
+    fn allow_x2apic(&self) -> Result<(), GetHostCpuidError> {
+        let mut data = bhyve_api::vm_x2apic {
+            cpuid: 0,
+            state: bhyve_api::x2apic_state::X2APIC_ENABLED,
+        };
+        unsafe { self.vm.ioctl(bhyve_api::VM_SET_X2APIC_STATE, &mut data) }?;
+        Ok(())
     }
 
     fn query(
@@ -57,11 +74,12 @@ impl Vm {
         vlc_ecx: u32,
     ) -> Result<CpuidValues, GetHostCpuidError> {
         let mut data = bhyve_api::vm_legacy_cpuid {
+            vlc_vcpuid: 0,
             vlc_eax,
             vlc_ecx,
             ..Default::default()
         };
-        unsafe { self.0.ioctl(bhyve_api::VM_LEGACY_CPUID, &mut data) }?;
+        unsafe { self.vm.ioctl(bhyve_api::VM_LEGACY_CPUID, &mut data) }?;
         Ok(CpuidValues {
             eax: data.vlc_eax,
             ebx: data.vlc_ebx,
@@ -73,7 +91,7 @@ impl Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
-        let _ = self.0.ioctl_usize(bhyve_api::VM_DESTROY_SELF, 0);
+        let _ = self.vm.ioctl_usize(bhyve_api::VM_DESTROY_SELF, 0);
     }
 }
 
@@ -296,6 +314,11 @@ pub fn query_complete(
     let query: Box<dyn Fn(u32, u32) -> Result<_, _>> = match source {
         CpuidSource::BhyveDefault => {
             let vm = Vm::new()?;
+            if vm.api_version() >= bhyve_api::ApiVersion::V20 {
+                // Configure the query vCPU to advertise x2APIC support so VMs
+                // without a specific CPUID profile also get x2APIC.
+                vm.allow_x2apic()?;
+            }
             Box::new(move |eax, ecx| vm.query(eax, ecx))
         }
         CpuidSource::HostCpu => {
