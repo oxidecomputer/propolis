@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 
 use cpuid_utils::{CpuidIdent, CpuidMapInsertError, CpuidSet, CpuidValues};
 
-/// Convert a [vcpu_cpuid_entry] into an ([CpuidIdent],
+/// Convert a [bhyve_api::vcpu_cpuid_entry] into an ([CpuidIdent],
 /// [CpuidValues]) tuple, suitable for insertion into a [CpuidSet].
 ///
 /// This would be implemented as a [From] trait if rust let us.
