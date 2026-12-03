@@ -57,6 +57,15 @@ pub enum vm_reg_name {
     VM_REG_LAST,
 }
 
+#[repr(u32)]
+#[allow(non_camel_case_types)]
+#[derive(Copy, Clone)]
+pub enum x2apic_state {
+    X2APIC_DISABLED,
+    X2APIC_ENABLED,
+    X2APIC_STATE_LAST,
+}
+
 #[repr(i32)]
 #[allow(non_camel_case_types, unused)]
 #[derive(FromRepr, Debug)]

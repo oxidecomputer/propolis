@@ -51,12 +51,22 @@ impl Vm {
         Ok(Self(vm))
     }
 
+    fn allow_x2apic(&self) -> Result<(), GetHostCpuidError> {
+        let mut data = bhyve_api::vm_x2apic {
+            cpuid: 0,
+            state: bhyve_api::x2apic_state::X2APIC_ENABLED,
+        };
+        unsafe { self.0.ioctl(bhyve_api::VM_SET_X2APIC_STATE, &mut data) }?;
+        Ok(())
+    }
+
     fn query(
         &self,
         vlc_eax: u32,
         vlc_ecx: u32,
     ) -> Result<CpuidValues, GetHostCpuidError> {
         let mut data = bhyve_api::vm_legacy_cpuid {
+            vlc_vcpuid: 0,
             vlc_eax,
             vlc_ecx,
             ..Default::default()
@@ -296,6 +306,9 @@ pub fn query_complete(
     let query: Box<dyn Fn(u32, u32) -> Result<_, _>> = match source {
         CpuidSource::BhyveDefault => {
             let vm = Vm::new()?;
+            // Configure the query vCPU to advertise x2APIC support so VMs
+            // without a specific CPUID profile also get x2APIC.
+            vm.allow_x2apic()?;
             Box::new(move |eax, ecx| vm.query(eax, ecx))
         }
         CpuidSource::HostCpu => {
