@@ -518,9 +518,9 @@ impl Specializer {
                         }
 
                         let max_cores_sharing_cache = match cache_level {
-                            // CacheType = Level 1 or Level 2
+                            // CacheLevel = Level 1 or Level 2
                             0b001 | 0b010 => 1,
-                            // CacheType = Level 3
+                            // CacheLevel = Level 3
                             0b011 => {
                                 // This is fraught: Propolis and Nexus have an
                                 // implicit agreement that 8000_001D (and
