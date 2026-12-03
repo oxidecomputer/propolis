@@ -827,10 +827,12 @@ impl IoGate {
     }
 
     fn close(&self) {
+        // prevent doubl close
         self.state.fetch_or(IO_GATE_CLOSED, Ordering::AcqRel);
     }
 
     fn open(&self) {
+        // prevent doubl open
         self.state.fetch_and(!IO_GATE_CLOSED, Ordering::AcqRel);
     }
 

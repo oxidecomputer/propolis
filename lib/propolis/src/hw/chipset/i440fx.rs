@@ -1153,11 +1153,14 @@ mod test {
     use super::*;
     use crate::hw::pci::device::test::*;
     use crate::hw::pci::test::Scaffold;
+    use crate::hw::pci::BarN;
     use crate::hw::pci::{self, Endpoint};
     use crate::intr_pins::NoOpPin;
     use crate::vmm::VmmHdl;
 
+    use futures::future::BoxFuture;
     use slog::{Discard, Logger};
+    use tokio::sync::Notify;
 
     fn setup_attach(scaffold: &Scaffold, dev: Arc<dyn Endpoint>) -> pci::Bus {
         let bus = scaffold.create_bus();
@@ -1254,9 +1257,9 @@ mod test {
         cfg_write(pm.as_ref() as &dyn Endpoint);
     }
 
-    #[test]
-    fn pci_detach() {
-        let hdl = Arc::new(VmmHdl::new_test(0).unwrap());
+    #[tokio::test]
+    async fn pci_detach() {
+        let _hdl = Arc::new(VmmHdl::new_test(0).unwrap());
         let scaffold = Scaffold::new();
         let topo = scaffold.basic_topo();
 
@@ -1265,5 +1268,104 @@ mod test {
             Opts { enable_pcie: false, power_pin: None, reset_pin: None },
         );
         topo_attach(&topo, hb.clone());
+
+        let block = Arc::new(Mutex::new(true));
+
+        let bdf = Bdf::new(0, 3, 0).unwrap();
+        let dev = Arc::new(TestPciDev::new(bdf, hb.clone(), block.clone()));
+        hb.pci_attach(bdf, dev.clone(), None).unwrap();
+
+        dev.enable_bar();
+
+        dev.bar_data.store(2, Ordering::Relaxed);
+
+        let g = block.lock().unwrap();
+
+        let bus_mmio = scaffold.bus_mmio.clone();
+        let handler = std::thread::spawn(move || {
+            bus_mmio.handle_read(BarN::BAR0 as usize, 1).unwrap().to_le_bytes()
+                [0]
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        dev.pause();
+
+        let res = scaffold
+            .bus_mmio
+            .handle_read(BarN::BAR0 as usize, 1)
+            .unwrap()
+            .to_le_bytes()[0];
+        assert_eq!(res, 0xff);
+
+        drop(g);
+        let res = handler.join().unwrap();
+        assert_eq!(res, 2);
+
+        let got = hb.pci_detach(bdf).unwrap();
+        assert!(got.is_some());
+    }
+
+    struct TestPciDev {
+        bdf: Bdf,
+        hb: Arc<I440FxHostBridge>,
+        pci_state: pci::DeviceState,
+        bar_data: AtomicU8,
+
+        block: Arc<Mutex<bool>>,
+    }
+    impl TestPciDev {
+        fn new(
+            bdf: Bdf,
+            hb: Arc<I440FxHostBridge>,
+            block: Arc<Mutex<bool>>,
+        ) -> Self {
+            let pci_state = pci::Builder::new(pci::Ident {
+                vendor_id: crate::hw::ids::pci::VENDOR_OXIDE,
+                ..Default::default()
+            })
+            .add_bar_mmio(BarN::BAR0, 32)
+            .hotpluggable()
+            .finish();
+
+            Self { bdf, hb, pci_state, bar_data: 0.into(), block }
+        }
+
+        fn pio_rw(&self, rwo: RWOp, data: &AtomicU8) {
+            match rwo {
+                RWOp::Read(ro) => ro.write_u8(data.load(Ordering::Acquire)),
+                RWOp::Write(wo) => data.store(wo.read_u8(), Ordering::Release),
+            }
+        }
+
+        fn enable_bar(&self) {
+            let offset = 4;
+            let mut buf =
+                crate::hw::pci::bits::RegCmd::MMIO_EN.bits().to_le_bytes();
+            let mut wo = WriteOp::from_buf(offset, &mut buf);
+            self.hb.pci_cfg_rw(&self.bdf, RWOp::Write(&mut wo));
+        }
+    }
+    impl pci::Device for TestPciDev {
+        fn device_state(&self) -> &pci::DeviceState {
+            // Wait for device
+            &self.pci_state
+        }
+        fn bar_rw(&self, _: BarN, rwo: RWOp) {
+            // Wait to exit gate
+            let _b = self.block.lock().unwrap();
+            self.pio_rw(rwo, &self.bar_data);
+        }
+    }
+    impl Lifecycle for TestPciDev {
+        fn type_name(&self) -> &'static str {
+            "pci-test-dev"
+        }
+        fn pause(&self) {
+            self.pci_state.pause();
+        }
+        fn paused(&self) -> BoxFuture<'static, ()> {
+            Box::pin(self.pci_state.paused())
+        }
     }
 }
