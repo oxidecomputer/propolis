@@ -7,7 +7,9 @@ use std::os::raw::{c_int, c_uint, c_void};
 
 use libc::size_t;
 
-use crate::x2apic_state;
+// Can't `crate::` because ctest2 can't parse that. Can't `use bhyve_api_sys::`
+// for.. not sure why? So `super::` will do.
+use super::x2apic_state;
 
 // 3:0 - segment type
 /// Descriptor type flag (0 = system, 1 = code/data)
