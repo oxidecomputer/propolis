@@ -7011,6 +7011,7 @@ dependencies = [
  "iddqd 0.3.18",
  "ispf",
  "itertools 0.13.0",
+ "kvm_api",
  "lazy_static",
  "libc",
  "libloading",

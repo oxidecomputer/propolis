@@ -402,6 +402,13 @@ impl<T: MigrateConn> RonV0Runner<'_, T> {
         info!(self.log(), "Entering Source Migration Task");
 
         let result: Result<_, MigrateError> = async {
+            // Refuse before any RAM moves or the VM pauses.
+            if !self.vm.lock_shared().await.vmm_hdl().has_vmm_data() {
+                return Err(MigrateError::DeviceState(
+                    "the hypervisor cannot export the VM's state".to_string(),
+                ));
+            }
+
             self.run_phase(MigratePhase::MigrateSync).await?;
             self.run_phase(MigratePhase::RamPushPrePause).await?;
             self.run_phase(MigratePhase::Pause).await?;

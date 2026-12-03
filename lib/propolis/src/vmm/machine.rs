@@ -275,7 +275,12 @@ impl Builder {
             .take()
             .unwrap_or(Arc::new(BhyveGuestInterface));
 
-        guest_hv_interface.attach(&acc_mem, hdl.clone());
+        if let Err(e) = guest_hv_interface.attach(&acc_mem, hdl.clone()) {
+            // Put the handle back into the builder. The builder's Drop destroys
+            // the VM only if the builder has the handle.
+            self.inner_hdl = Some(hdl);
+            return Err(e);
+        }
         let vcpus = (0..self.max_cpu)
             .map(|id| {
                 Vcpu::new(

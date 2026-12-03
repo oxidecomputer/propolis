@@ -62,5 +62,11 @@ impl Enlightenment for BhyveGuestInterface {
         WrmsrOutcome::NotHandled
     }
 
-    fn attach(&self, _parent: &MemAccessor, _vmm_hdl: Arc<VmmHdl>) {}
+    fn attach(
+        &self,
+        _parent: &MemAccessor,
+        _vmm_hdl: Arc<VmmHdl>,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
 }

@@ -27,10 +27,17 @@ pub struct VersionCheckError {
 }
 
 impl VersionCheckError {
+    #[cfg(not(target_os = "linux"))]
     fn vmm(err: Error) -> Self {
         Self { component: "vmm", path: bhyve_api::VMM_CTL_PATH, err }
     }
 
+    #[cfg(target_os = "linux")]
+    fn vmm(err: Error) -> Self {
+        Self { component: "kvm", path: "/dev/kvm", err }
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn viona(err: Error) -> Self {
         Self { component: "viona", path: viona_api::VIONA_DEV_PATH, err }
     }
@@ -38,6 +45,8 @@ impl VersionCheckError {
 
 pub fn check() -> Result<(), VersionCheckError> {
     crate::vmm::check_api_version().map_err(VersionCheckError::vmm)?;
+    // There is no viona on Linux.
+    #[cfg(not(target_os = "linux"))]
     crate::hw::virtio::viona::check_api_version()
         .map_err(VersionCheckError::viona)?;
 

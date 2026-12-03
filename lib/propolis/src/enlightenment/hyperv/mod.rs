@@ -468,7 +468,22 @@ impl super::Enlightenment for HyperV {
         }
     }
 
-    fn attach(&self, mem_acc: &MemAccessor, vmm_hdl: Arc<VmmHdl>) {
+    fn attach(
+        &self,
+        mem_acc: &MemAccessor,
+        vmm_hdl: Arc<VmmHdl>,
+    ) -> std::io::Result<()> {
+        // The guest uses this enlightenment by reading and writing MSRs. The
+        // KVM backend does not exit to userspace for MSR accesses, so the
+        // enlightenment cannot work there.
+        #[cfg(target_os = "linux")]
+        if vmm_hdl.kvm()?.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "the Hyper-V guest interface is not supported on KVM",
+            ));
+        }
+
         mem_acc.adopt(&self.acc_mem, Some(TYPE_NAME.to_owned()));
 
         let mut inner = self.inner.lock().unwrap();
@@ -496,6 +511,7 @@ impl super::Enlightenment for HyperV {
             self.vmm_hdl.set(vmm_hdl).is_ok(),
             "Enlightenment::attach should be called exactly once per stack"
         );
+        Ok(())
     }
 }
 

@@ -5,6 +5,8 @@
 //! Representation of a VM's hardware and kernel structures.
 
 pub mod hdl;
+#[cfg(target_os = "linux")]
+mod kvm;
 pub mod machine;
 pub mod mem;
 pub mod time;
@@ -14,6 +16,7 @@ pub use machine::*;
 pub use mem::*;
 
 /// Check that available vmm API matches expectations of propolis crate
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn check_api_version() -> Result<(), crate::api_version::Error> {
     let ctl = bhyve_api::VmmCtlFd::open()?;
     let vers = ctl.api_version()?;
@@ -25,5 +28,16 @@ pub(crate) fn check_api_version() -> Result<(), crate::api_version::Error> {
         return Err(crate::api_version::Error::TooLow { have: vers, want });
     }
 
+    Ok(())
+}
+
+/// Check that KVM is present and speaks the stable API
+#[cfg(target_os = "linux")]
+pub(crate) fn check_api_version() -> Result<(), crate::api_version::Error> {
+    let have = kvm_api::api_version()?;
+    let want = kvm_api::API_VERSION;
+    if have < want {
+        return Err(crate::api_version::Error::TooLow { have, want });
+    }
     Ok(())
 }

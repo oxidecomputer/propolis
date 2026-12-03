@@ -310,6 +310,15 @@ impl<T: MigrateConn> RonV0<T> {
         &mut self,
         ensure_ctx: &mut VmEnsureActive<'_>,
     ) -> Result<(), MigrateError> {
+        // Refuse before the source sends any RAM.
+        let objects = ensure_ctx.vm_objects().lock_shared().await;
+        if !objects.vmm_hdl().has_vmm_data() {
+            return Err(MigrateError::DeviceState(
+                "the hypervisor cannot import the VM's state".to_string(),
+            ));
+        }
+        drop(objects);
+
         // The RAM transfer phase runs twice, once before the source pauses and
         // once after. There is no explicit pause phase on the destination,
         // though, so that step does not appear here even though there are

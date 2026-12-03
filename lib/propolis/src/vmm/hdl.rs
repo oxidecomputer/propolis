@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::common::PAGE_SIZE;
+#[cfg(target_os = "linux")]
+use crate::vmm::kvm::KvmMachine;
 use crate::vmm::mem::Prot;
 
 /// Configurable options for VMM instance creation
@@ -45,6 +47,7 @@ pub struct CreateOpts {
 /// # Arguments
 /// - `name`: The name of the VM to create.
 /// - `opts`: Creation options (detailed in `CreateOpts`)
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn create_vm(name: &str, opts: CreateOpts) -> Result<VmmHdl> {
     let ctl = bhyve_api::VmmCtlFd::open()?;
 
@@ -76,7 +79,28 @@ pub(crate) fn create_vm(name: &str, opts: CreateOpts) -> Result<VmmHdl> {
     let inner = bhyve_api::VmmFd::open(name)?;
 
     Ok(VmmHdl {
-        inner,
+        inner: Inner::Bhyve(inner),
+        destroyed: AtomicBool::new(false),
+        name: name.to_string(),
+        #[cfg(test)]
+        is_test_hdl: false,
+    })
+}
+
+/// Creates a new virtual machine on KVM.
+///
+/// KVM does not name its VMs, and the kernel destroys the VM when the handle is
+/// dropped. Guest memory is a memfd and is not taken from a reservoir. Dirty
+/// page tracking is not available.
+#[cfg(target_os = "linux")]
+pub(crate) fn create_vm(name: &str, opts: CreateOpts) -> Result<VmmHdl> {
+    // The options are ignored. `force` replaces an existing VM of the same
+    // name, and a KVM VM has no name. There is no reservoir to allocate from.
+    // `VmmHdl::track_dirty_pages` returns an error on KVM whether or not
+    // `track_dirty` was set here.
+    let CreateOpts { force: _, use_reservoir: _, track_dirty: _ } = opts;
+    Ok(VmmHdl {
+        inner: Inner::Kvm(Box::new(KvmMachine::new()?)),
         destroyed: AtomicBool::new(false),
         name: name.to_string(),
         #[cfg(test)]
@@ -104,9 +128,18 @@ impl VmmFile {
     }
 }
 
+/// The hypervisor behind a [`VmmHdl`].
+enum Inner {
+    // On Linux, only unit tests construct this variant.
+    #[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
+    Bhyve(bhyve_api::VmmFd),
+    #[cfg(target_os = "linux")]
+    Kvm(Box<KvmMachine>),
+}
+
 /// A handle to an existing virtual machine monitor.
 pub struct VmmHdl {
-    pub(super) inner: bhyve_api::VmmFd,
+    inner: Inner,
     destroyed: AtomicBool,
     name: String,
 
@@ -115,9 +148,51 @@ pub struct VmmHdl {
     is_test_hdl: bool,
 }
 impl VmmHdl {
-    /// Accesses the raw file descriptor behind the VMM.
+    /// Accesses the raw file descriptor that guest memory is mapped from. On
+    /// bhyve this is the VMM's descriptor, and on KVM it is the guest memory
+    /// file.
     pub fn fd(&self) -> RawFd {
-        self.inner.as_raw_fd()
+        match &self.inner {
+            Inner::Bhyve(fd) => fd.as_raw_fd(),
+            #[cfg(target_os = "linux")]
+            Inner::Kvm(kvm) => kvm.mem_fd(),
+        }
+    }
+
+    /// Returns the KVM machine if this handle is for a KVM VM, and `None` if it
+    /// is for a bhyve VM.
+    ///
+    /// Each method of `VmmHdl` that has a KVM implementation starts by calling
+    /// this. If it returns a machine, the method calls the machine and returns
+    /// the result. The code after that point is the bhyve implementation.
+    ///
+    /// Returns `NotFound` if the VM has been destroyed, as [`Self::ioctl`] does
+    /// for bhyve.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn kvm(&self) -> Result<Option<&KvmMachine>> {
+        if self.destroyed.load(Ordering::Acquire) {
+            return Err(Error::new(ErrorKind::NotFound, "instance destroyed"));
+        }
+        match &self.inner {
+            Inner::Bhyve(_) => Ok(None),
+            Inner::Kvm(kvm) => Ok(Some(kvm)),
+        }
+    }
+
+    /// Returns the bhyve VM if this handle is for one.
+    ///
+    /// Returns `Unsupported` if the handle is for a KVM VM. A method that has
+    /// no KVM implementation reaches bhyve only through this function, and
+    /// therefore returns `Unsupported` on KVM.
+    fn bhyve(&self) -> Result<&bhyve_api::VmmFd> {
+        match &self.inner {
+            Inner::Bhyve(fd) => Ok(fd),
+            #[cfg(target_os = "linux")]
+            Inner::Kvm(_) => Err(Error::new(
+                ErrorKind::Unsupported,
+                "this request of the hypervisor has no KVM implementation",
+            )),
+        }
     }
     /// Sends an ioctl to the underlying VMM.
     pub unsafe fn ioctl<T>(&self, cmd: i32, data: *mut T) -> Result<()> {
@@ -132,7 +207,7 @@ impl VmmHdl {
             return Ok(());
         }
 
-        self.inner.ioctl(cmd, data)?;
+        self.bhyve()?.ioctl(cmd, data)?;
         Ok(())
     }
 
@@ -149,13 +224,13 @@ impl VmmHdl {
             return Ok(());
         }
 
-        self.inner.ioctl_usize(cmd, data)?;
+        self.bhyve()?.ioctl_usize(cmd, data)?;
         Ok(())
     }
 
     /// Query the API version exposed by the kernel VMM.
     pub fn api_version(&self) -> Result<u32> {
-        self.inner.api_version()
+        self.bhyve()?.api_version()
     }
 
     /// Allocate a memory segment within the VM.
@@ -170,6 +245,10 @@ impl VmmHdl {
         size: usize,
         segname: Option<&str>,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.create_memseg(segid, size);
+        }
         let mut seg = bhyve_api::vm_memseg {
             segid,
             len: size,
@@ -201,6 +280,10 @@ impl VmmHdl {
         segoff: usize,
         prot: Prot,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.map_memseg(segid, gpa, len, segoff, prot);
+        }
         assert!(segoff <= i64::MAX as usize);
 
         let mut map = bhyve_api::vm_memmap {
@@ -218,6 +301,10 @@ impl VmmHdl {
     /// within the guest's address virtual address space where
     /// it is mapped.
     pub fn devmem_offset(&self, segid: i32) -> Result<usize> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.devmem_offset(segid);
+        }
         let mut devoff = bhyve_api::vm_devmem_offset { segid, offset: 0 };
         unsafe {
             self.ioctl(bhyve_api::VM_DEVMEM_GETOFFSET, &mut devoff)?;
@@ -296,7 +383,7 @@ impl VmmHdl {
 
     /// Issues a request to update the virtual RTC time.
     pub fn rtc_settime(&self, time: Duration) -> Result<()> {
-        self.inner.rtc_settime(time)
+        self.bhyve()?.rtc_settime(time)
     }
     /// Writes to the registers within the RTC device.
     pub fn rtc_write(&self, offset: u8, value: u8) -> Result<()> {
@@ -323,6 +410,11 @@ impl VmmHdl {
         pic_irq: u8,
         ioapic_irq: Option<u8>,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm
+                .irq_line(KvmMachine::isa_gsi(pic_irq, ioapic_irq)?, true);
+        }
         let mut data = bhyve_api::vm_isa_irq {
             atpic_irq: i32::from(pic_irq),
             ioapic_irq: ioapic_irq.map(i32::from).unwrap_or(-1),
@@ -335,6 +427,11 @@ impl VmmHdl {
         pic_irq: u8,
         ioapic_irq: Option<u8>,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm
+                .irq_line(KvmMachine::isa_gsi(pic_irq, ioapic_irq)?, false);
+        }
         let mut data = bhyve_api::vm_isa_irq {
             atpic_irq: i32::from(pic_irq),
             ioapic_irq: ioapic_irq.map(i32::from).unwrap_or(-1),
@@ -347,6 +444,10 @@ impl VmmHdl {
         pic_irq: u8,
         ioapic_irq: Option<u8>,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.irq_pulse(KvmMachine::isa_gsi(pic_irq, ioapic_irq)?);
+        }
         let mut data = bhyve_api::vm_isa_irq {
             atpic_irq: i32::from(pic_irq),
             ioapic_irq: ioapic_irq.map(i32::from).unwrap_or(-1),
@@ -368,21 +469,37 @@ impl VmmHdl {
 
     #[allow(unused)]
     pub fn ioapic_assert_irq(&self, irq: u8) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.irq_line(irq, true);
+        }
         let mut data = bhyve_api::vm_ioapic_irq { irq: i32::from(irq) };
         unsafe { self.ioctl(bhyve_api::VM_IOAPIC_ASSERT_IRQ, &mut data) }
     }
     #[allow(unused)]
     pub fn ioapic_deassert_irq(&self, irq: u8) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.irq_line(irq, false);
+        }
         let mut data = bhyve_api::vm_ioapic_irq { irq: i32::from(irq) };
         unsafe { self.ioctl(bhyve_api::VM_IOAPIC_DEASSERT_IRQ, &mut data) }
     }
     #[allow(unused)]
     pub fn ioapic_pulse_irq(&self, irq: u8) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.irq_pulse(irq);
+        }
         let mut data = bhyve_api::vm_ioapic_irq { irq: i32::from(irq) };
         unsafe { self.ioctl(bhyve_api::VM_IOAPIC_PULSE_IRQ, &mut data) }
     }
     #[allow(unused)]
     pub fn ioapic_pin_count(&self) -> Result<u8> {
+        #[cfg(target_os = "linux")]
+        if self.kvm()?.is_some() {
+            return Ok(kvm_api::IOAPIC_PINS as u8);
+        }
         let mut data = 0u32;
         unsafe {
             self.ioctl(bhyve_api::VM_IOAPIC_PINCOUNT, &mut data)?;
@@ -391,6 +508,10 @@ impl VmmHdl {
     }
 
     pub fn lapic_msi(&self, addr: u64, msg: u64) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.lapic_msi(addr, msg);
+        }
         let mut data = bhyve_api::vm_lapic_msi { msg, addr };
         unsafe { self.ioctl(bhyve_api::VM_LAPIC_MSI, &mut data) }
     }
@@ -404,6 +525,10 @@ impl VmmHdl {
         how: bhyve_api::vm_suspend_how,
         source: Option<i32>,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.suspend(how, source);
+        }
         let mut data = bhyve_api::vm_suspend {
             how: how as u32,
             source: source.unwrap_or(-1),
@@ -412,6 +537,10 @@ impl VmmHdl {
     }
 
     pub fn reinit(&self, force_suspend: bool) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return kvm.reinit();
+        }
         let mut data = bhyve_api::vm_reinit { flags: 0 };
         if force_suspend {
             data.flags |= bhyve_api::VM_REINIT_F_FORCE_SUSPEND;
@@ -421,12 +550,32 @@ impl VmmHdl {
 
     /// Pause device emulation logic for the instance (such as timers, etc).
     /// This allows a consistent snapshot to be taken or loaded.
+    ///
+    /// On KVM, this does nothing and returns `Ok`. KVM has no way to stop its
+    /// PIT or its local APIC timers, and they keep counting while the vCPUs are
+    /// stopped.
+    ///
+    /// A reboot calls this and does not depend on the timers stopping.
+    /// Migration and snapshots do depend on it, and neither reaches this call
+    /// on KVM: migration is refused because [`Self::has_vmm_data`] is false,
+    /// and `propolis-standalone` refuses its snapshot options.
     pub fn pause(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.kvm()?.is_some() {
+            return Ok(());
+        }
         self.ioctl_usize(bhyve_api::VM_PAUSE, 0)
     }
 
     /// Resume device emulation logic from a prior [VmmHdl::pause] call.
+    ///
+    /// On KVM, this does nothing and returns `Ok`, because [`Self::pause`]
+    /// stopped nothing.
     pub fn resume(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.kvm()?.is_some() {
+            return Ok(());
+        }
         self.ioctl_usize(bhyve_api::VM_RESUME, 0)
     }
 
@@ -437,11 +586,21 @@ impl VmmHdl {
             return Err(Error::new(ErrorKind::NotFound, "already destroyed"));
         }
 
+        let inner = match &self.inner {
+            Inner::Bhyve(fd) => fd,
+            #[cfg(target_os = "linux")]
+            Inner::Kvm(kvm) => {
+                // The VM itself goes away when the handle is dropped.
+                kvm.kick_all();
+                return Ok(());
+            }
+        };
+
         // Attempt destruction via the handle (rather than going through vmmctl)
         // This is done through the [ioctl_usize] helper rather than
         // [Self::ioctl_usize], since the latter rejects attempted operations
         // after `destroyed` is set.
-        if let Ok(_) = self.inner.ioctl_usize(bhyve_api::VM_DESTROY_SELF, 0) {
+        if let Ok(_) = inner.ioctl_usize(bhyve_api::VM_DESTROY_SELF, 0) {
             return Ok(());
         }
 
@@ -456,7 +615,22 @@ impl VmmHdl {
     }
 
     /// Set whether instance should auto-destruct when closed
+    ///
+    /// A KVM VM exists only while its descriptors are open. It is always
+    /// destroyed when they are closed, and this returns `Unsupported` for a
+    /// request to turn that off.
     pub fn set_autodestruct(&self, enable_autodestruct: bool) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.kvm()?.is_some() {
+            return if enable_autodestruct {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "a KVM machine cannot outlive its handle",
+                ))
+            };
+        }
         self.ioctl_usize(
             bhyve_api::VM_SET_AUTODESTRUCT,
             usize::from(enable_autodestruct),
@@ -468,7 +642,17 @@ impl VmmHdl {
         class: u16,
         version: u16,
     ) -> Result<bhyve_api::VmmDataOp<'_>> {
-        Ok(self.inner.data_op(class, version))
+        Ok(self.bhyve()?.data_op(class, version))
+    }
+
+    /// Returns true if [`Self::data_op`] can read and write the hypervisor's
+    /// state. Migration requires it.
+    pub fn has_vmm_data(&self) -> bool {
+        match &self.inner {
+            Inner::Bhyve(_) => true,
+            #[cfg(target_os = "linux")]
+            Inner::Kvm(_) => false,
+        }
     }
 }
 
@@ -482,7 +666,7 @@ impl VmmHdl {
         fp.set_len(mem_size as u64).unwrap();
         let inner = unsafe { bhyve_api::VmmFd::new_raw(fp) };
         Ok(Self {
-            inner,
+            inner: Inner::Bhyve(inner),
             destroyed: AtomicBool::new(false),
             name: "TEST-ONLY VMM INSTANCE".to_string(),
             is_test_hdl: true,

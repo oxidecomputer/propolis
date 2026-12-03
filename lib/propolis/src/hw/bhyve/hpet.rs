@@ -23,6 +23,9 @@ impl Lifecycle for BhyveHpet {
         "lpc-bhyve-hpet"
     }
     fn migrate(&self) -> Migrator<'_> {
+        if !self.hdl.has_vmm_data() {
+            return Migrator::NonMigratable;
+        }
         Migrator::Single(self)
     }
 }

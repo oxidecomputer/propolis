@@ -70,6 +70,9 @@ rand.workspace = true
 rand_pcg.workspace = true
 ron.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+kvm_api.workspace = true
+
 [features]
 default = []
 crucible-full = ["crucible", "crucible-client-types", "oximeter", "nexus-client"]

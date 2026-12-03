@@ -108,7 +108,14 @@ pub trait Enlightenment: Lifecycle + Send + Sync {
     ///   [`MemAccessor::new_orphan`] when they're created and then should call
     ///   [`MemAccessor::adopt`] from this function.
     /// - `vmm_hdl`: A handle to the bhyve VMM for the VM that owns this stack.
-    fn attach(&self, mem_acc: &MemAccessor, vmm_hdl: Arc<VmmHdl>);
+    ///
+    /// Returns an error if this enlightenment cannot work on the VM's
+    /// hypervisor.
+    fn attach(
+        &self,
+        mem_acc: &MemAccessor,
+        vmm_hdl: Arc<VmmHdl>,
+    ) -> std::io::Result<()>;
 
     /// Adds this hypervisor interface's CPUID entries to `cpuid`.
     ///

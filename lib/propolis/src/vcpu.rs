@@ -109,6 +109,14 @@ impl Vcpu {
 
     /// Sets the capabilities of the virtual CPU.
     pub fn set_default_capabs(&self) -> Result<()> {
+        // The capability set below makes a HLT leave guest context on bhyve, so
+        // that a halted guest does not spin on a host CPU. KVM needs no
+        // equivalent. With the local APIC in the kernel, KVM blocks a halted
+        // vCPU there.
+        #[cfg(target_os = "linux")]
+        if self.hdl.kvm()?.is_some() {
+            return Ok(());
+        }
         // Enable exit-on-HLT so the host CPU does not spin in VM context when
         // the guest enters a HLT instruction.
         let mut cap = bhyve_api::vm_capability {
@@ -122,6 +130,10 @@ impl Vcpu {
 
     /// Sets the value of a register within the CPU.
     pub fn set_reg(&self, reg: bhyve_api::vm_reg_name, val: u64) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.set_reg(self.id, reg, val);
+        }
         let mut regcmd = bhyve_api::vm_register {
             cpuid: self.id,
             regnum: reg as i32,
@@ -136,6 +148,10 @@ impl Vcpu {
 
     /// Gets the value of a register within the CPU.
     pub fn get_reg(&self, reg: bhyve_api::vm_reg_name) -> Result<u64> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.get_reg(self.id, reg);
+        }
         let mut regcmd = bhyve_api::vm_register {
             cpuid: self.id,
             regnum: reg as i32,
@@ -157,6 +173,10 @@ impl Vcpu {
         reg: bhyve_api::vm_reg_name,
         seg: &bhyve_api::seg_desc,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.set_segreg(self.id, reg, seg);
+        }
         let mut req = bhyve_api::vm_seg_desc {
             cpuid: self.id,
             regnum: reg as i32,
@@ -177,6 +197,10 @@ impl Vcpu {
         &self,
         reg: bhyve_api::vm_reg_name,
     ) -> Result<bhyve_api::seg_desc> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.get_segreg(self.id, reg);
+        }
         let mut req = bhyve_api::vm_seg_desc {
             cpuid: self.id,
             regnum: reg as i32,
@@ -194,6 +218,10 @@ impl Vcpu {
     /// If `values` contains no cpuid entries, then legacy emulation handling
     /// will be used.
     pub fn set_cpuid(&self, values: CpuidSet) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.set_cpuid(self.id, values);
+        }
         let mut config = bhyve_api::vm_vcpu_cpuid_config {
             vvcc_vcpuid: self.id,
             ..Default::default()
@@ -224,6 +252,19 @@ impl Vcpu {
     /// If legacy cpuid handling is configured, the resulting [Set](CpuidSet)
     /// will contain no entries.
     pub fn get_cpuid(&self) -> std::result::Result<CpuidSet, GetCpuidError> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) =
+            self.hdl.kvm().map_err(GetCpuidError::ReadIoctlFailed)?
+        {
+            if let Some(set) = kvm.get_cpuid(self.id) {
+                return Ok(set);
+            }
+            let vendor = CpuidVendor::try_from(cpuid_utils::host::query(
+                CpuidIdent::leaf(0),
+            ))
+            .map_err(GetCpuidError::UnsupportedVendor)?;
+            return Ok(CpuidSet::new(vendor));
+        }
         let mut config = bhyve_api::vm_vcpu_cpuid_config {
             vvcc_vcpuid: self.id,
             vvcc_nent: 0,
@@ -296,6 +337,10 @@ impl Vcpu {
     /// Issues a command to reset all state for the virtual CPU (including registers and
     /// pending interrupts).
     pub fn reboot_state(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.reset(self.id);
+        }
         let mut vvr = bhyve_api::vm_vcpu_reset {
             vcpuid: self.id,
             kind: bhyve_api::vcpu_reset_kind::VRK_RESET as u32,
@@ -311,6 +356,10 @@ impl Vcpu {
     ///
     /// Fails if the CPU has already been activated.
     pub fn activate(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.activate(self.id);
+        }
         let mut cpu = self.id;
 
         unsafe {
@@ -325,6 +374,16 @@ impl Vcpu {
         state: u32,
         sipi_vector: Option<u8>,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            if sipi_vector.is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "cannot set a pending SIPI vector on KVM",
+                ));
+            }
+            return kvm.set_run_state(self.id, state);
+        }
         let mut state = bhyve_api::vm_run_state {
             vcpuid: self.id,
             state,
@@ -339,6 +398,10 @@ impl Vcpu {
 
     /// Get the state of the virtual CPU.
     pub fn get_run_state(&self) -> Result<bhyve_api::vm_run_state> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.get_run_state(self.id);
+        }
         let mut state =
             bhyve_api::vm_run_state { vcpuid: self.id, ..Default::default() };
         unsafe {
@@ -361,6 +424,17 @@ impl Vcpu {
         entry: &VmEntry,
         exit_when_consistent: bool,
     ) -> Result<VmExit> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            probes::vm_entry!(|| self.id as u32);
+            let exit = kvm.run(self.id, entry, exit_when_consistent)?;
+            probes::vm_exit!(|| (
+                self.id as u32,
+                exit.rip,
+                exit.kind.code() as u32
+            ));
+            return Ok(exit);
+        }
         let mut exit: bhyve_api::vm_exit = Default::default();
         let mut entry = entry.to_raw(self.id, &mut exit);
 
@@ -385,6 +459,10 @@ impl Vcpu {
 
     /// Issue a "barrier" for the vCPU, forcing an exit from guest context
     pub fn barrier(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.barrier(self.id);
+        }
         if self.hdl.api_version()? >= ApiVersion::V16 {
             // Use the official barrier operation, if available
             self.hdl
@@ -420,11 +498,19 @@ impl Vcpu {
 
     /// Send a Non Maskable Interrupt (NMI) to the vcpu.
     pub fn inject_nmi(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.inject_nmi(self.id);
+        }
         let mut vm_nmi = bhyve_api::vm_nmi { cpuid: self.cpuid() };
         unsafe { self.hdl.ioctl(bhyve_api::VM_INJECT_NMI, &mut vm_nmi) }
     }
 
     pub fn inject_gp(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.hdl.kvm()? {
+            return kvm.inject_gp(self.id);
+        }
         let mut vm_excp = bhyve_api::vm_exception {
             cpuid: self.cpuid(),
             vector: i32::from(bits::IDT_GP),
@@ -538,6 +624,9 @@ impl Lifecycle for Vcpu {
         "bhyve-vcpu"
     }
     fn migrate(&self) -> Migrator<'_> {
+        if !self.hdl.has_vmm_data() {
+            return Migrator::NonMigratable;
+        }
         Migrator::Multi(self)
     }
 

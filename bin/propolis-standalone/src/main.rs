@@ -1702,6 +1702,14 @@ fn main() -> anyhow::Result<ExitCode> {
     let Args { target, snapshot, restore, log_level: LogFilter(log_level) } =
         Args::parse();
 
+    // A KVM VM cannot be snapshotted. See VmmHdl::pause for the reason.
+    if cfg!(target_os = "linux") && (snapshot || restore) {
+        anyhow::bail!(
+            "--snapshot and --restore are not supported on KVM, whose \
+             timers cannot be paused"
+        );
+    }
+
     // Ensure proper setup of USDT probes
     register_probes().context("Failed to setup USDT probes")?;
 
