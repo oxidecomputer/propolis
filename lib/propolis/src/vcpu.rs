@@ -927,7 +927,7 @@ pub mod migrate {
 
             let vmm_arch: Vec<bhyve_api::vdi_field_entry_v1> = vcpu
                 .hdl
-                .data_op(bhyve_api::VDC_VMM_ARCH, 1)
+                .data_op(bhyve_api::VDC_VMM_ARCH, 1)?
                 .for_vcpu(vcpu.id)
                 .read_all()?;
 
@@ -1005,7 +1005,7 @@ pub mod migrate {
             // and this check can be elided.
             if bhyve_api::api_version()? >= ApiVersion::V10 {
                 vcpu.hdl
-                    .data_op(bhyve_api::VDC_VMM_ARCH, 1)
+                    .data_op(bhyve_api::VDC_VMM_ARCH, 1)?
                     .for_vcpu(vcpu.id)
                     .write_many(&ents)?;
             }
@@ -1216,7 +1216,7 @@ pub mod migrate {
         fn read(vcpu: &Vcpu) -> Result<Self> {
             let raw_msrs: Vec<bhyve_api::vdi_field_entry_v1> = vcpu
                 .hdl
-                .data_op(bhyve_api::VDC_MSR, 1)
+                .data_op(bhyve_api::VDC_MSR, 1)?
                 .for_vcpu(vcpu.id)
                 .read_all()?;
 
@@ -1254,7 +1254,7 @@ pub mod migrate {
                 .collect();
 
             vcpu.hdl
-                .data_op(bhyve_api::VDC_MSR, 1)
+                .data_op(bhyve_api::VDC_MSR, 1)?
                 .for_vcpu(vcpu.id)
                 .write_many(&raw_msrs)?;
 
@@ -1307,7 +1307,7 @@ pub mod migrate {
         fn read(vcpu: &Vcpu) -> Result<Self> {
             let mut vdi = vcpu
                 .hdl
-                .data_op(bhyve_api::VDC_LAPIC, 1)
+                .data_op(bhyve_api::VDC_LAPIC, 1)?
                 .for_vcpu(vcpu.id)
                 .read::<bhyve_api::vdi_lapic_v1>()?;
 
@@ -1337,7 +1337,7 @@ pub mod migrate {
             }
 
             vcpu.hdl
-                .data_op(bhyve_api::VDC_LAPIC, 1)
+                .data_op(bhyve_api::VDC_LAPIC, 1)?
                 .for_vcpu(vcpu.id)
                 .write::<bhyve_api::vdi_lapic_v1>(&self.into())?;
 
@@ -1348,7 +1348,7 @@ pub mod migrate {
         fn read(vcpu: &Vcpu) -> Result<Self> {
             let vdi = vcpu
                 .hdl
-                .data_op(bhyve_api::VDC_PMU_AMD, 1)
+                .data_op(bhyve_api::VDC_PMU_AMD, 1)?
                 .for_vcpu(vcpu.id)
                 .read::<bhyve_api::vdi_pmu_amd_v1>()?;
 
@@ -1357,7 +1357,7 @@ pub mod migrate {
 
         fn write(self, vcpu: &Vcpu) -> Result<()> {
             vcpu.hdl
-                .data_op(bhyve_api::VDC_PMU_AMD, 1)
+                .data_op(bhyve_api::VDC_PMU_AMD, 1)?
                 .for_vcpu(vcpu.id)
                 .write::<bhyve_api::vdi_pmu_amd_v1>(&self.into())?;
 

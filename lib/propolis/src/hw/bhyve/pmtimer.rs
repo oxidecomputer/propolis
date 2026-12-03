@@ -105,7 +105,7 @@ pub mod migrate {
     impl PmTimerV1 {
         pub(super) fn read(hdl: &vmm::VmmHdl) -> std::io::Result<Self> {
             let vdi = hdl
-                .data_op(bhyve_api::VDC_PM_TIMER, 1)
+                .data_op(bhyve_api::VDC_PM_TIMER, 1)?
                 .read::<bhyve_api::vdi_pm_timer_v1>()?;
 
             Ok(Self {
@@ -122,7 +122,7 @@ pub mod migrate {
                 // The IO-port field is ignored for writes
                 vpt_ioport: 0,
             };
-            hdl.data_op(bhyve_api::VDC_PM_TIMER, 1).write(&vdi)?;
+            hdl.data_op(bhyve_api::VDC_PM_TIMER, 1)?.write(&vdi)?;
             Ok(())
         }
     }

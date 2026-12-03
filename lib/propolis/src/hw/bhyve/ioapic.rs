@@ -82,14 +82,14 @@ pub mod migrate {
     impl IoApicV1 {
         pub(super) fn read(hdl: &vmm::VmmHdl) -> std::io::Result<Self> {
             let vdi = hdl
-                .data_op(bhyve_api::VDC_IOAPIC, 1)
+                .data_op(bhyve_api::VDC_IOAPIC, 1)?
                 .read::<bhyve_api::vdi_ioapic_v1>()?;
 
             Ok(vdi.into())
         }
 
         pub(super) fn write(self, hdl: &vmm::VmmHdl) -> std::io::Result<()> {
-            hdl.data_op(bhyve_api::VDC_IOAPIC, 1)
+            hdl.data_op(bhyve_api::VDC_IOAPIC, 1)?
                 .write::<bhyve_api::vdi_ioapic_v1>(&self.into())?;
 
             Ok(())

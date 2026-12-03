@@ -112,14 +112,14 @@ pub mod migrate {
     impl AtPicV1 {
         pub(super) fn read(hdl: &vmm::VmmHdl) -> std::io::Result<Self> {
             let vdi = hdl
-                .data_op(bhyve_api::VDC_ATPIC, 1)
+                .data_op(bhyve_api::VDC_ATPIC, 1)?
                 .read::<bhyve_api::vdi_atpic_v1>()?;
 
             Ok(vdi.into())
         }
 
         pub(super) fn write(self, hdl: &vmm::VmmHdl) -> std::io::Result<()> {
-            hdl.data_op(bhyve_api::VDC_ATPIC, 1)
+            hdl.data_op(bhyve_api::VDC_ATPIC, 1)?
                 .write::<bhyve_api::vdi_atpic_v1>(&self.into())?;
 
             Ok(())
