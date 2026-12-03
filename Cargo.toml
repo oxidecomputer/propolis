@@ -93,8 +93,8 @@ oximeter = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9f
 sled-agent-client = { git = "https://github.com/oxidecomputer/omicron", rev = "5fd53a9c9ff2b0e47bfef3fe842b7516877b0162" }
 
 # Crucible
-crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
-crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
+crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
+crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
 
 # Attestation
 dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "d7472bfa91aee859c3fe0bdc1dbb1e320285228e", features = ["sled-agent"] }
