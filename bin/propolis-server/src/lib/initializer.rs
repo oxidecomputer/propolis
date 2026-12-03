@@ -1689,17 +1689,16 @@ impl MachineInitializer<'_> {
 
         let cpus = self.spec.board.cpus;
         let cpus_per_socket = if self.spec.board.has_legacy_cpu_topology() {
-            // This .. unfortunate .. lie is temporary to preserve the initial
-            // virtual platform's topology. The specializer was run with
-            // num_vcpu set to `board.cpus`, but all topology leaves were left
-            // unspecialized. The consequence of this is leaf 1 EBX would report
-            // all processors, and leaf 8000001D would report an L3 shared by
-            // vCPU-many cores, while other topology information would report a
-            // single logical processor per socket.
+            // For most leaves, Nexus maintains backwards compatibility by
+            // setting topology bits as needed and asking Propolis to ignore
+            // tpology bits in those leaves. Leaf 1 is not yet configurable, so
+            // for the time being Propolis does its part to maintain backwards
+            // compatibility for the initial virtual platform.
             //
-            // This is a bug and should be fixed in a new rev of the `Initial`
-            // virtual platform, probably by making leaf 1 a "normal" topology
-            // leaf like 4, B, and others.
+            // Leaf 1 should be added to TopoKind in the future, at which point
+            // Nexus can set it up matching the rest of the initial platform's
+            // topology, instruct Propolis to ignore leaf 1's
+            // LogicalProcessorCount, and we can delete this arm entirely.
             cpus
         } else {
             let sockets = self.spec.board.cpu_topology.sockets;

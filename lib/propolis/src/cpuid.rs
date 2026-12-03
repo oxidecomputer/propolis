@@ -2,16 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#![allow(unused)]
-
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
-use std::ops::Bound;
 
-use bhyve_api::vcpu_cpuid_entry;
-use cpuid_utils::{CpuidIdent, CpuidMap, CpuidSet, CpuidValues, CpuidVendor};
+use cpuid_utils::{CpuidIdent, CpuidMapInsertError, CpuidSet, CpuidValues};
 
 /// Convert a [vcpu_cpuid_entry] into an ([CpuidIdent],
 /// [CpuidValues]) tuple, suitable for insertion into a [CpuidSet].
@@ -45,6 +39,11 @@ pub enum SpecializeError {
     MissingVcpuId,
     #[error("unable to specialize leaf {leaf:08x}, {why:?} value={value:x}")]
     IncompatibleTopology { leaf: u32, value: u32, why: Option<&'static str> },
+    #[error("unable to insert leaf")]
+    CpuidMapError {
+        #[from]
+        map_error: CpuidMapInsertError,
+    },
 }
 
 /// Specialize a set of cpuid leafs for provided attributes.
@@ -149,7 +148,7 @@ impl Specializer {
         // logical CPU count (if SMT is enabled)
         if self.has_smt {
             if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
-                ent.edx |= (0x1 << 28);
+                ent.edx |= 0x1 << 28;
                 // bits 23:16 contain max IDs for logical CPUs in package
                 // TODO: what is in this leaf when `num_vcpu` saturates u8?
                 let logical_procs: u8 =
@@ -216,11 +215,7 @@ impl Specializer {
                 match topo {
                     TopoKind::Std4 | TopoKind::StdB => {
                         // To "clear" the topology indicated by leaves 4 or Bh,
-                        // we'll remove the leaf outright. Proceeding with a
-                        // cleared leaf 4 is probably undesirable, since it's
-                        // likely that the standard CPUID leaf limit will imply
-                        // it's valid even as we've zeroed it, and a guest will
-                        // interpret the zeroes as the intended values.
+                        // we'll remove all subleaves.
                         set.remove_leaf(leaf);
                     }
                     TopoKind::Std1F => {
@@ -254,7 +249,6 @@ impl Specializer {
                     }
                     TopoKind::Ext1D => {
                         let mut subleaf = 0;
-                        let leaf = TopoKind::Ext1D as u32;
                         while let Some(entry) =
                             set.get_mut(CpuidIdent::subleaf(leaf, subleaf))
                         {
@@ -345,7 +339,7 @@ impl Specializer {
                     // see that.
                     for i in 0..cpuid_utils::bits::MAX_REASONABLE_SUBLEAVES {
                         let subleaf = set.get_mut(CpuidIdent::subleaf(4, i));
-                        let Some(mut subleaf) = subleaf else {
+                        let Some(subleaf) = subleaf else {
                             // We've reached the end of provided subleaves, so
                             // we're done here.
                             break;
@@ -402,8 +396,6 @@ impl Specializer {
                     }
                 }
                 TopoKind::StdB => {
-                    // Queries with invalid ecx will get all-zeroes
-                    set.insert(CpuidIdent::leaf(leaf), CpuidValues::default());
                     let Some(vcpuid) = self.vcpuid.map(|id| id as u32) else {
                         return Err(SpecializeError::MissingVcpuId);
                     };
@@ -417,7 +409,7 @@ impl Specializer {
                                 ecx: 0x100,
                                 edx: vcpuid,
                             },
-                        );
+                        )?;
                     } else {
                         // We notionally want to insert a leaf like
                         // CpuidValues {
@@ -469,7 +461,13 @@ impl Specializer {
                             ecx: 0x201,
                             edx: vcpuid,
                         },
-                    );
+                    )?;
+
+                    // Queries with ecx beyond the defined leaves get all-zeroes
+                    set.insert(
+                        CpuidIdent::subleaf(leaf, 2),
+                        CpuidValues::default(),
+                    )?;
                 }
                 TopoKind::Std1F => {
                     // TODO: add 0x1f topo info
@@ -507,9 +505,6 @@ impl Specializer {
                 }
                 TopoKind::Ext1D => {
                     let mut subleaf = 0;
-                    let leaf = TopoKind::Ext1D as u32;
-                    const NUM_SHARING_CACHE_LIM: u32 =
-                        (EXT1D_EAX_NUM_SHARING_CACHE_MASK >> 14) + 1;
                     while let Some(entry) =
                         set.get_mut(CpuidIdent::subleaf(leaf, subleaf))
                     {
@@ -560,10 +555,11 @@ impl Specializer {
                         let num_sharing_cache =
                             std::cmp::min(max_num_sharing_cache, num_vcpu);
 
-                        let shifted_num_sharing_cache = num_sharing_cache << 14;
+                        let shifted_num_sharing_cache =
+                            (num_sharing_cache - 1) << 14;
 
                         if shifted_num_sharing_cache
-                            & EXT1D_EAX_NUM_SHARING_CACHE_MASK
+                            & !EXT1D_EAX_NUM_SHARING_CACHE_MASK
                             != 0
                         {
                             return Err(
@@ -638,7 +634,7 @@ impl Specializer {
                             ecx: 0,
                             edx: 0,
                         },
-                    );
+                    )?;
 
                     let ext_features = CpuidIdent::leaf(0x8000_0001);
                     // If the CPUID profile defines leaf 0x8000_001E, we should

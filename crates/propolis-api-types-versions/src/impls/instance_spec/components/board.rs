@@ -34,7 +34,7 @@ impl CpuTopology {
                 std_b: TopoAction::Clear,
                 std_1f: TopoAction::Clear,
                 ext_8: TopoAction::Ignore,
-                ext_1d: TopoAction::Specialize,
+                ext_1d: TopoAction::Ignore,
                 ext_1e: TopoAction::Clear,
             },
         }
