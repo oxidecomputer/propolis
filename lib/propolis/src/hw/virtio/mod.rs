@@ -20,6 +20,8 @@ pub mod pci;
 mod queue;
 #[cfg(feature = "falcon")]
 pub mod softnpu;
+#[cfg(target_os = "linux")]
+pub mod vhost_net;
 pub mod viona;
 pub mod vsock;
 
@@ -34,6 +36,8 @@ use serde::{Deserialize, Serialize};
 
 pub use block::PciVirtioBlock;
 pub use queue::VqSize;
+#[cfg(target_os = "linux")]
+pub use vhost_net::PciVirtioVhostNet;
 pub use viona::PciVirtioViona;
 pub use vsock::PciVirtioSock;
 

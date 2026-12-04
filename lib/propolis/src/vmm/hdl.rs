@@ -381,6 +381,20 @@ impl VmmHdl {
             .unwrap_or(false)
     }
 
+    /// Returns each range of guest memory and its address in this process.
+    /// Only the KVM backend keeps this list, and this returns `Unsupported` on
+    /// bhyve.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_mem_regions(&self) -> Result<Vec<kvm_api::Region>> {
+        match self.kvm()? {
+            Some(kvm) => Ok(kvm.regions()),
+            None => Err(Error::new(
+                ErrorKind::Unsupported,
+                "the list of guest memory regions is not implemented on bhyve",
+            )),
+        }
+    }
+
     /// Returns true if the hypervisor emulates the RTC and the ACPI PM timer.
     /// bhyve does. KVM does not, and the chipset emulates them in userspace.
     pub fn has_rtc_and_pm_timer(&self) -> bool {

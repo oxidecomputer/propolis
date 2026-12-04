@@ -7044,6 +7044,7 @@ dependencies = [
  "usdt 0.6.0",
  "uuid",
  "vergen-git2 10.0.1",
+ "vhost_api",
  "viona_api",
  "vm-attest",
  "zerocopy 0.8.27",

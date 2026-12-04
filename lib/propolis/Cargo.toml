@@ -72,6 +72,7 @@ ron.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kvm_api.workspace = true
+vhost_api.workspace = true
 
 [features]
 default = []

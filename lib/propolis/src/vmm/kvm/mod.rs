@@ -107,6 +107,11 @@ impl KvmMachine {
         })
     }
 
+    /// Returns each range of guest memory and its address in this process.
+    pub fn regions(&self) -> Vec<kvm_api::Region> {
+        self.vm.regions()
+    }
+
     /// Returns the descriptor of the file that holds guest memory. A byte's
     /// offset in the file is its guest-physical address.
     pub fn mem_fd(&self) -> RawFd {

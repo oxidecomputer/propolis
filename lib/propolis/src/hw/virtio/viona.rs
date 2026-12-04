@@ -1447,7 +1447,7 @@ impl MigrateMulti for PciVirtioViona {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-enum NetReg {
+pub(super) enum NetReg {
     Mac,
     Status,
     MaxVqPairs,
@@ -1459,7 +1459,7 @@ enum NetReg {
     SupportedHashTypes,
 }
 lazy_static! {
-    static ref NET_DEV_REGS: RegMap<NetReg> = {
+    pub(super) static ref NET_DEV_REGS: RegMap<NetReg> = {
         let layout = [
             (NetReg::Mac, 6),
             (NetReg::Status, 2),

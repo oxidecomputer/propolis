@@ -1416,6 +1416,19 @@ fn setup_instance(
                     guard.inventory.register_instance(&viona, &bdf.to_string());
                     chipset_pci_attach(bdf, viona);
                 }
+                #[cfg(target_os = "linux")]
+                "pci-virtio-vhost-net" => {
+                    let link =
+                        dev.options.get("link").unwrap().as_str().unwrap();
+                    let bdf = bdf.unwrap();
+                    let nic = hw::virtio::PciVirtioVhostNet::new(
+                        link,
+                        &hdl,
+                        log.new(slog::o!("dev" => "vhost-net")),
+                    )?;
+                    guard.inventory.register_instance(&nic, &bdf.to_string());
+                    chipset_pci_attach(bdf, nic);
+                }
                 "pci-nvme" => {
                     let (backend, name) =
                         config::block_backend(&config, dev, log);

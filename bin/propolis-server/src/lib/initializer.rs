@@ -1015,6 +1015,7 @@ impl MachineInitializer<'_> {
         chipset: &RegisteredChipset,
     ) -> Result<(), MachineInitError> {
         // Only create the vector if the kstat_sampler exists.
+        #[cfg_attr(target_os = "linux", allow(unused_mut))]
         let mut interface_ids: Option<NetworkInterfaceIds> =
             self.kstat_sampler.as_ref().map(|_| Vec::new());
 
@@ -1022,53 +1023,79 @@ impl MachineInitializer<'_> {
             info!(self.log, "Creating vNIC {}", device_name);
             let bdf: pci::Bdf = nic.device_spec.pci_path.into();
 
-            // Set viona device parameters. The parameters here (copy_data and
-            // header_pad) require `viona::ApiVersion::V3`, below Propolis'
-            // minimum of V6, so we can always set them.
-            //
-            // The values chosen here are tuned to maximize performance when
-            // Propolis is used with OPTE in a full Oxide rack deployment,
-            // although they should not negatively impact use outside those
-            // conditions.  These parameters and their effects (save for
-            // performance delta) are not guest-visible.
-            let params = Some(virtio::viona::DeviceParams {
-                // Loan guest packet data, rather than allocating fresh
-                // buffers and copying it.
-                copy_data: false,
-                // Leave room for underlay encapsulation:
-                // - ethernet: 14
-                // - IPv6: 40
-                // - UDP: 8
-                // - Geneve: 8–16 (due to options)
-                // - (and then round up to nearest 8)
-                header_pad: 80,
-            });
-
-            let viona = virtio::PciVirtioViona::new(
-                &nic.backend_spec.vnic_name,
-                &self.machine.hdl,
-                params,
-            )
-            .with_context(|| {
-                format!("failed to create viona device {device_name:?}")
-            })?;
-
-            self.devices.insert(device_name.clone(), viona.clone());
-
-            // Only push to interface_ids if kstat_sampler exists
-            if let Some(ref mut ids) = interface_ids {
-                ids.push((
-                    nic.device_spec.interface_id,
-                    viona.instance_id().with_context(|| {
-                        format!(
-                            "failed to get viona instance ID for network \
-                                device {device_name:?}"
-                        )
-                    })?,
-                ));
+            // On KVM, the NIC is a vhost-net device. The backend's `vnic_name`
+            // is the name of the tap or macvtap that it attaches to.
+            #[cfg(target_os = "linux")]
+            {
+                let vhost = virtio::PciVirtioVhostNet::new(
+                    &nic.backend_spec.vnic_name,
+                    &self.machine.hdl,
+                    self.log.new(slog::o!(
+                        "dev" => "vhost-net",
+                        "name" => device_name.to_string(),
+                    )),
+                )
+                .with_context(|| {
+                    format!(
+                        "failed to create vhost-net device {device_name:?} \
+                         on link {:?}",
+                        nic.backend_spec.vnic_name
+                    )
+                })?;
+                self.devices.insert(device_name.clone(), vhost.clone());
+                chipset.pci_attach(bdf, vhost);
             }
 
-            chipset.pci_attach(bdf, viona);
+            #[cfg(not(target_os = "linux"))]
+            {
+                // Set viona device parameters. The parameters here (copy_data and
+                // header_pad) require `viona::ApiVersion::V3`, below Propolis'
+                // minimum of V6, so we can always set them.
+                //
+                // The values chosen here are tuned to maximize performance when
+                // Propolis is used with OPTE in a full Oxide rack deployment,
+                // although they should not negatively impact use outside those
+                // conditions.  These parameters and their effects (save for
+                // performance delta) are not guest-visible.
+                let params = Some(virtio::viona::DeviceParams {
+                    // Loan guest packet data, rather than allocating fresh
+                    // buffers and copying it.
+                    copy_data: false,
+                    // Leave room for underlay encapsulation:
+                    // - ethernet: 14
+                    // - IPv6: 40
+                    // - UDP: 8
+                    // - Geneve: 8–16 (due to options)
+                    // - (and then round up to nearest 8)
+                    header_pad: 80,
+                });
+
+                let viona = virtio::PciVirtioViona::new(
+                    &nic.backend_spec.vnic_name,
+                    &self.machine.hdl,
+                    params,
+                )
+                .with_context(|| {
+                    format!("failed to create viona device {device_name:?}")
+                })?;
+
+                self.devices.insert(device_name.clone(), viona.clone());
+
+                // Only push to interface_ids if kstat_sampler exists
+                if let Some(ref mut ids) = interface_ids {
+                    ids.push((
+                        nic.device_spec.interface_id,
+                        viona.instance_id().with_context(|| {
+                            format!(
+                                "failed to get viona instance ID for network \
+                                    device {device_name:?}"
+                            )
+                        })?,
+                    ));
+                }
+
+                chipset.pci_attach(bdf, viona);
+            }
         }
 
         if let Some(sampler) = self.kstat_sampler.as_ref() {
