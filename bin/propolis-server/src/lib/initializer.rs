@@ -402,6 +402,8 @@ impl MachineInitializer<'_> {
                     SpecKey::Name(chipset_pm.type_name().into()),
                     chipset_pm.clone(),
                 );
+
+                acpi.attach(&self.machine.bus_pio);
                 self.devices.insert(
                     SpecKey::Name(acpi.type_name().into()),
                     acpi.clone(),
