@@ -700,6 +700,7 @@ impl TopoKind {
     pub fn supported() -> std::array::IntoIter<Self, 5> {
         // Topology leaf 1Fh is entirely TODO, so we can't specialize it.
         [
+            TopoKind::Std1,
             TopoKind::Std4,
             TopoKind::StdB,
             TopoKind::Ext8,
