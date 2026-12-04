@@ -39,7 +39,7 @@ pub enum SpecializeError {
     MissingVcpuId,
     #[error("unable to specialize leaf {leaf:08x}, {why:?} value={value:x}")]
     IncompatibleTopology { leaf: u32, value: u32, why: Option<&'static str> },
-    #[error("unable to insert leaf")]
+    #[error(transparent)]
     CpuidMapError {
         #[from]
         map_error: CpuidMapInsertError,
