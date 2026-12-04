@@ -68,6 +68,29 @@ struct VqdUsed {
     len: u32,
 }
 
+/// The sizes in bytes of the three parts of a split virtqueue.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RingLens {
+    pub desc: u64,
+    pub avail: u64,
+    pub used: u64,
+}
+
+impl RingLens {
+    /// Returns the sizes for a queue of `size` descriptors, according to the
+    /// split virtqueue layout in the virtio specification.
+    pub fn of(size: u16) -> Self {
+        let size = u64::from(size);
+        Self {
+            desc: mem::size_of::<VqdDesc>() as u64 * size,
+            // flags, idx, a u16 for each descriptor, and used_event.
+            avail: 2 + 2 + 2 * size + 2,
+            // flags, idx, a VqdUsed for each descriptor, and avail_event.
+            used: 2 + 2 + mem::size_of::<VqdUsed>() as u64 * size + 2,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 pub struct VqReq {
     desc_idx: u16,
@@ -421,16 +444,11 @@ impl VirtQueue {
         assert_eq!(addr & (LEGACY_QALIGN - 1), 0);
         assert_ne!(addr, 0);
 
-        let size = self.size() as usize;
+        let lens = RingLens::of(self.size());
 
         let desc_addr = addr;
-        let desc_len = mem::size_of::<VqdDesc>() * size;
-
-        let avail_addr = desc_addr + desc_len as u64;
-        let avail_len = 2 * (size + 3);
-
-        let used_addr = qalign(avail_addr + avail_len as u64, LEGACY_QALIGN);
-        let _used_len = mem::size_of::<VqUsed>() * size + 2 * 3;
+        let avail_addr = desc_addr + lens.desc;
+        let used_addr = qalign(avail_addr + lens.avail, LEGACY_QALIGN);
 
         self.map_virtqueue(desc_addr, avail_addr, used_addr);
     }
