@@ -241,6 +241,7 @@ impl KvmMachine {
 
     pub fn reinit(&self) -> Result<()> {
         self.vm.reset_chips()?;
+        self.vm.restart_tsc()?;
         *self.suspend.lock().unwrap() = None;
         Ok(())
     }
