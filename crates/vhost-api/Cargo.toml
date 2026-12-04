@@ -1,0 +1,13 @@
+[package]
+name = "vhost_api"
+version = "0.0.0"
+license = "MPL-2.0"
+edition = "2021"
+
+[lib]
+doctest = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+vmm-sys-util.workspace = true
+zerocopy = { workspace = true, features = ["derive"] }

@@ -62,6 +62,7 @@ propolis-server-api = { path = "crates/propolis-server-api" }
 propolis_types = { path = "crates/propolis-types" }
 rfb = { path = "crates/rfb" }
 rgb_frame = { path = "crates/rgb-frame" }
+vhost_api = { path = "crates/vhost-api" }
 viona_api = { path = "crates/viona-api" }
 
 # PHD testing framework
