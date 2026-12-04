@@ -2,18 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#![allow(unused)]
-
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::num::NonZeroU8;
-use std::ops::Bound;
+use std::num::NonZeroU16;
 
-use bhyve_api::vcpu_cpuid_entry;
-use cpuid_utils::{CpuidIdent, CpuidMap, CpuidSet, CpuidValues, CpuidVendor};
+use cpuid_utils::{CpuidIdent, CpuidMapInsertError, CpuidSet, CpuidValues};
 
-/// Convert a [vcpu_cpuid_entry] into an ([CpuidIdent],
+/// Convert a [bhyve_api::vcpu_cpuid_entry] into an ([CpuidIdent],
 /// [CpuidValues]) tuple, suitable for insertion into a [CpuidSet].
 ///
 /// This would be implemented as a [From] trait if rust let us.
@@ -41,50 +35,51 @@ pub fn from_raw(
 pub enum SpecializeError {
     #[error("unsupported cache level")]
     UnsupportedCacheLevel,
-    #[error("missing vcpu count")]
-    MissingVcpuCount,
     #[error("missing vcpu id")]
     MissingVcpuId,
-    #[error("unable to specialize leaf")]
-    IncompatibleTopology { leaf: u32, num_vcpu: u32, why: Option<&'static str> },
+    #[error("unable to specialize leaf {leaf:08x}, {why:?} value={value:x}")]
+    IncompatibleTopology { leaf: u32, value: u32, why: Option<&'static str> },
+    #[error(transparent)]
+    CpuidMapError {
+        #[from]
+        map_error: CpuidMapInsertError,
+    },
 }
 
 /// Specialize a set of cpuid leafs for provided attributes.
 ///
 /// This includes things such as a CPU topology (cores/threads/etc), a given
 /// vCPU ID (APIC, core/thread ID, etc), or other info tidbits.
-#[derive(Default)]
 pub struct Specializer {
-    has_smt: bool,
-    num_vcpu: Option<NonZeroU8>,
+    num_vcpu: NonZeroU16,
     vcpuid: Option<i32>,
+    has_smt: bool,
     cpu_topo_populate: BTreeSet<TopoKind>,
     cpu_topo_clear: BTreeSet<TopoKind>,
-    do_cache_topo: bool,
 }
 impl Specializer {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Specify number of vCPUs in instance, and if SMT is enabled
-    pub fn with_vcpu_count(self, count: NonZeroU8, has_smt: bool) -> Self {
-        Self { num_vcpu: Some(count), has_smt, ..self }
+    pub fn new(count: NonZeroU16) -> Self {
+        Self {
+            num_vcpu: count,
+            vcpuid: None,
+            has_smt: false,
+            cpu_topo_populate: BTreeSet::new(),
+            cpu_topo_clear: BTreeSet::new(),
+        }
     }
 
     /// Specify vCPU ID to specialize for
     pub fn with_vcpuid(self, vcpuid: i32) -> Self {
-        assert!((vcpuid as usize) < crate::vcpu::MAXCPU);
         Self { vcpuid: Some(vcpuid), ..self }
     }
 
     /// Specify CPU topology types to render into the specialized [CpuidSet]
     ///
-    /// Without basic information such as the number of vCPUs (set by
-    /// [`Self::with_vcpu_count()`]), population of the requested topology
-    /// information may be incomplete.
+    /// Without an explicit CPU topology to be specialized for, the resulting
+    /// CPUID leaves will indicate `num_vcpu`-many sockets each with one thread.
     pub fn with_cpu_topo(
         self,
+        has_smt: bool,
         populate: impl Iterator<Item = TopoKind>,
     ) -> Self {
         let mut cpu_topo_populate = BTreeSet::new();
@@ -93,7 +88,7 @@ impl Specializer {
             cpu_topo_populate.insert(t);
         }
 
-        Self { cpu_topo_populate, ..self }
+        Self { has_smt, cpu_topo_populate, ..self }
     }
 
     /// Specify CPU topology types to clear from the specialized [CpuidSet]
@@ -110,100 +105,66 @@ impl Specializer {
         Self { cpu_topo_clear, ..self }
     }
 
-    /// Update cache topology information for specified vCPU count and SMT
-    /// capabilities
-    pub fn with_cache_topo(self) -> Self {
-        Self { do_cache_topo: true, ..self }
-    }
-
     /// Given the attributes and modifiers specified in this [Specializer],
     /// render an updated [CpuidSet] reflecting those data.
     pub fn execute(
         self,
         mut set: CpuidSet,
     ) -> Result<CpuidSet, SpecializeError> {
-        match set.vendor() {
-            CpuidVendor::Amd => {
-                if self.do_cache_topo && self.num_vcpu.is_some() {
-                    self.fix_amd_cache_topo(&mut set)?;
-                }
-            }
-            _ => {}
-        }
-
         // apply any requested topo info fixups
         self.fix_cpu_topo(&mut set)?;
 
         // APIC ID based on vcpuid
-        if let Some(vcpuid) = self.vcpuid.as_ref() {
+        if let Some(vcpuid) = self.vcpuid {
+            if vcpuid as usize >= crate::vcpu::MAXCPU {
+                return Err(SpecializeError::IncompatibleTopology {
+                    leaf: 0,
+                    value: vcpuid as u32,
+                    why: Some(
+                        "More vCPUs than MAXCPU? This should have been checked \
+                         when creating the Machine.",
+                    ),
+                });
+            }
+
             if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
                 // bits 31:24 contain initial APIC ID
                 ent.ebx &= !0xff000000;
-                ent.ebx |= ((*vcpuid as u32) & 0xff) << 24;
+
+                let apic_id: u8 = vcpuid.try_into().map_err(|_| {
+                    SpecializeError::IncompatibleTopology {
+                        leaf: 1,
+                        value: vcpuid as u32,
+                        why: Some(
+                            "Don't know how to set CPUID initial APIC ID \
+                             if there are more than 255 IDs!",
+                        ),
+                    }
+                })?;
+                ent.ebx |= (apic_id as u32 & 0xff) << 24;
             }
         }
 
         // logical CPU count (if SMT is enabled)
-        if let Some(num_vcpu) = self.num_vcpu.as_ref() {
-            if self.has_smt {
-                if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
-                    ent.edx |= (0x1 << 28);
-                    // bits 23:16 contain max IDs for logical CPUs in package
-                    ent.ebx &= !0xff0000;
-                    ent.ebx |= u32::from(num_vcpu.get()) << 16;
-                }
+        if self.has_smt {
+            if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
+                ent.edx |= 0x1 << 28;
             }
         }
 
         Ok(set)
     }
 
-    fn fix_amd_cache_topo(
-        &self,
-        set: &mut CpuidSet,
-    ) -> Result<(), SpecializeError> {
-        assert!(self.do_cache_topo);
-        let num = self.num_vcpu.unwrap().get();
-        for ecx in 0..u32::MAX {
-            match set.get_mut(CpuidIdent::subleaf(0x8000001d, ecx)) {
-                None => break,
-                Some(vals) => {
-                    // bits 7:5 hold the cache level
-                    let visible_count = match ((vals.eax & 0b11100000) >> 5) {
-                        0b001 | 0b010 => {
-                            // L1/L2 shared by SMT siblings
-                            if self.has_smt {
-                                2
-                            } else {
-                                1
-                            }
-                        }
-                        0b011 => {
-                            // L3 shared by all vCPUs
-                            // TODO: segregate by sockets, if configured
-                            u32::from(num)
-                        }
-                        _ => {
-                            // unceremonious handling of unexpected cache levels
-                            return Err(SpecializeError::UnsupportedCacheLevel);
-                        }
-                    };
-                    // the number of logical CPUs (minus 1) sharing this cache
-                    // is stored in bits 25:14
-                    vals.eax &= !(0xfff << 14);
-                    vals.eax |= (visible_count - 1) << 14;
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn fix_cpu_topo(&self, set: &mut CpuidSet) -> Result<(), SpecializeError> {
+        // APM volume 3, "CPUID Fn8000_0008_ECX Size Identifiers". Mask of both
+        // ApicIdSize and NC.
+        const EXT8_ECX_TOPO_FIELDS_MASK: u32 = 0x00_00_f0_ff;
+        // APM volume 3, "CPUID Fn8000_001D_EAX_x[N:0] Cache Properties". Mask
+        // of NumSharingCache.
+        const EXT1D_EAX_NUM_SHARING_CACHE_MASK: u32 = 0x03_ff_c0_00;
+
         // The number of logical threads available to the guest.
-        let num_vcpu = self
-            .num_vcpu
-            .ok_or(SpecializeError::MissingVcpuCount)
-            .map(|n| u32::from(n.get()))?;
+        let num_vcpu = u32::from(self.num_vcpu.get());
 
         // The number of logical processors the guest should see. If we
         // indicate that SMT is enabled, then vCPUs are presented as pairs
@@ -236,19 +197,83 @@ impl Specializer {
             if !self.cpu_topo_populate.contains(topo) {
                 // We aren't fixing up this leaf, we're just asked to entirely
                 // discard it.
-                set.remove_leaf(leaf);
+                match topo {
+                    TopoKind::Std1 => {
+                        return Err(SpecializeError::IncompatibleTopology {
+                            leaf: 1,
+                            value: 0,
+                            why: Some(
+                                "CPUID leaf 1 topology action must \
+                                 be Ignore or Specialize",
+                            ),
+                        });
+                    }
+                    TopoKind::Std4 | TopoKind::StdB => {
+                        // To "clear" the topology indicated by leaves 4 or Bh,
+                        // we'll remove all subleaves.
+                        set.remove_leaf(leaf);
+                    }
+                    TopoKind::Std1F => {
+                        // TODO: Handle Std1F topo info. Zeroing the values here
+                        // is *probably* okay for Intel: EBX[15:0] being zero
+                        // is said explicitly by the SDM to mean invalid, and
+                        // ECX[15:0] report DOMAIN_TYPE where 0 is invalid.
+                        //
+                        // Simply removing the leaf is probably not sufficient,
+                        // since the missing-leaf fallback behavior is to return
+                        // the previous existing leaf. A guest would get leaf 1E
+                        // (or other!) as the 1F topology information.
+                        let leaf_ident = CpuidIdent::leaf(leaf);
+                        if let Some(leaf) = set.get_mut(leaf_ident) {
+                            leaf.eax = 0;
+                            leaf.ebx = 0;
+                            leaf.ecx = 0;
+                            leaf.edx = 0;
+                        }
+                    }
+                    TopoKind::Ext8 => {
+                        // We can't just remove leaf 8000_0008 if we're
+                        // "clearing" the topology: if it's included by the
+                        // extended leaf limit then the address size identifiers
+                        // in EAX are likely needed by guests, and the bits in
+                        // EBX may be interesting.
+                        let leaf_ident = CpuidIdent::leaf(0x8000_0008);
+                        if let Some(features) = set.get_mut(leaf_ident) {
+                            features.ecx &= !EXT8_ECX_TOPO_FIELDS_MASK;
+                        }
+                    }
+                    TopoKind::Ext1D => {
+                        let mut subleaf = 0;
+                        while let Some(entry) =
+                            set.get_mut(CpuidIdent::subleaf(leaf, subleaf))
+                        {
+                            subleaf += 1;
+                            let cache_type = entry.eax & 0b11111;
 
-                if *topo == TopoKind::Ext1E {
-                    let ext_features = CpuidIdent::leaf(0x8000_0001);
-                    // If the CPUID profile defines leaf 0x8000_0001, Extended
-                    // Processor and Feature Identifier, make sure the bit that
-                    // would indicate leaf Ext1E support is clear. We've just
-                    // discarded the leaf, so there's no meaningful data here.
-                    if let Some(features) = set.get_mut(ext_features) {
-                        // APM volume 3, "CPUID Fn8000_0001_ECX Feature
-                        // Identifiers"
-                        const TOPO_EXTENSIONS_BIT: u32 = 1 << 22;
-                        features.ecx &= !TOPO_EXTENSIONS_BIT;
+                            // From the APM: "Null; no more caches."
+                            if cache_type == 0x00 {
+                                break;
+                            }
+
+                            // Whatever NumSharingCache *was*, we've been asked
+                            // to clear it.
+                            entry.eax &= !EXT1D_EAX_NUM_SHARING_CACHE_MASK;
+                        }
+                    }
+                    TopoKind::Ext1E => {
+                        set.remove_leaf(leaf);
+
+                        let ext_features = CpuidIdent::leaf(0x8000_0001);
+                        // If the CPUID profile defines leaf 0x8000_0001, Extended
+                        // Processor and Feature Identifier, make sure the bit that
+                        // would indicate leaf Ext1E support is clear. We've just
+                        // discarded the leaf, so there's no meaningful data here.
+                        if let Some(features) = set.get_mut(ext_features) {
+                            // APM volume 3, "CPUID Fn8000_0001_ECX Feature
+                            // Identifiers"
+                            const TOPO_EXTENSIONS_BIT: u32 = 1 << 22;
+                            features.ecx &= !TOPO_EXTENSIONS_BIT;
+                        }
                     }
                 }
 
@@ -264,6 +289,29 @@ impl Specializer {
             }
 
             match topo {
+                TopoKind::Std1 => {
+                    let Some(ent) = set.get_mut(CpuidIdent::leaf(leaf)) else {
+                        // It is weird, but not necessarily illegal, to not have
+                        // a CPUID leaf 1?
+                        continue;
+                    };
+                    // bits 23:16 contain max IDs for logical CPUs in package
+                    // TODO: what is in this leaf when `num_vcpu` saturates u8?
+                    let logical_procs: u8 =
+                        self.num_vcpu.get().try_into().map_err(|_| {
+                            SpecializeError::IncompatibleTopology {
+                                leaf: 1,
+                                value: self.num_vcpu.get() as u32,
+                                why: Some(
+                                    "Don't know how to set CPUID leaf 1 \
+                                     processor count if there are more than \
+                                     254 threads!",
+                                ),
+                            }
+                        })?;
+                    ent.ebx &= !0xff0000;
+                    ent.ebx |= u32::from(logical_procs) << 16;
+                }
                 TopoKind::Std4 => {
                     // Leaf 4 is reserved by AMD, but Intel includes some
                     // topology information here that OSes may use. From the
@@ -287,7 +335,7 @@ impl Specializer {
                     if num_vproc >= 0b100_0000 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
-                            num_vcpu,
+                            value: num_vcpu,
                             why: Some(
                                 "Don't know how to set CPUID leaf 4 processor \
                                  count if there are more than 64 processors!",
@@ -296,7 +344,7 @@ impl Specializer {
                     } else if num_vproc == 0 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
-                            num_vcpu,
+                            value: num_vcpu,
                             why: Some(
                                 "Cannot specialize CPUID leaf 4 \
                                  for 0 processor VM",
@@ -309,7 +357,7 @@ impl Specializer {
                     // see that.
                     for i in 0..cpuid_utils::bits::MAX_REASONABLE_SUBLEAVES {
                         let subleaf = set.get_mut(CpuidIdent::subleaf(4, i));
-                        let Some(mut subleaf) = subleaf else {
+                        let Some(subleaf) = subleaf else {
                             // We've reached the end of provided subleaves, so
                             // we're done here.
                             break;
@@ -356,7 +404,7 @@ impl Specializer {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
                                         leaf,
-                                        num_vcpu,
+                                        value: num_vcpu,
                                         why: Some("too many vCPUs"),
                                     },
                                 );
@@ -366,8 +414,6 @@ impl Specializer {
                     }
                 }
                 TopoKind::StdB => {
-                    // Queries with invalid ecx will get all-zeroes
-                    set.insert(CpuidIdent::leaf(leaf), CpuidValues::default());
                     let Some(vcpuid) = self.vcpuid.map(|id| id as u32) else {
                         return Err(SpecializeError::MissingVcpuId);
                     };
@@ -381,7 +427,7 @@ impl Specializer {
                                 ecx: 0x100,
                                 edx: vcpuid,
                             },
-                        );
+                        )?;
                     } else {
                         // We notionally want to insert a leaf like
                         // CpuidValues {
@@ -402,8 +448,8 @@ impl Specializer {
                         // least likely to surprise guest OSes.
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
-                            num_vcpu,
-                            why: Some("Leaf B.1 would have EAX=0"),
+                            value: num_vcpu,
+                            why: Some("Leaf B.0 would have EAX=0"),
                         });
                     }
                     // TODO: Not wholly clear if we should just set this to
@@ -418,7 +464,7 @@ impl Specializer {
                     if num_vcpu >= 256 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
-                            num_vcpu,
+                            value: num_vcpu,
                             why: Some(
                                 "Don't know how to specialize CPUID leaf \
                                        B for more than 256 processors!",
@@ -433,17 +479,165 @@ impl Specializer {
                             ecx: 0x201,
                             edx: vcpuid,
                         },
-                    );
+                    )?;
+
+                    // Queries with ecx beyond the defined leaves get all-zeroes
+                    set.insert(
+                        CpuidIdent::subleaf(leaf, 2),
+                        CpuidValues::default(),
+                    )?;
                 }
                 TopoKind::Std1F => {
                     // TODO: add 0x1f topo info
                 }
+                TopoKind::Ext8 => {
+                    let ext_features = CpuidIdent::leaf(0x8000_0008);
+                    let ext_8h = set
+                        .get_mut(ext_features)
+                        .expect("leaf to specialize exists");
+                    ext_8h.ecx &= !EXT8_ECX_TOPO_FIELDS_MASK;
+                    if num_vcpu >= 256 {
+                        return Err(SpecializeError::IncompatibleTopology {
+                            leaf,
+                            value: num_vcpu,
+                            why: Some(
+                                "Don't know how to specialize CPUID leaf \
+                                 8000_0008 for more than 256 processors!",
+                            ),
+                        });
+                    }
+                    ext_8h.ecx |= num_vcpu - 1;
+                    let apic_id_size =
+                        num_vcpu.next_power_of_two().trailing_zeros();
+                    if apic_id_size > 0b1111 {
+                        return Err(SpecializeError::IncompatibleTopology {
+                            leaf,
+                            value: apic_id_size,
+                            why: Some(
+                                "APIC ID size is larger than leaf Ext8 ECX \
+                                 can express?",
+                            ),
+                        });
+                    }
+                    ext_8h.ecx |= apic_id_size << 12;
+                }
+                TopoKind::Ext1D => {
+                    let mut subleaf = 0;
+                    while let Some(entry) =
+                        set.get_mut(CpuidIdent::subleaf(leaf, subleaf))
+                    {
+                        subleaf += 1;
+                        let cache_type = entry.eax & 0b11111;
+                        let cache_level = (entry.eax >> 5) & 0b111;
+
+                        // From the APM: "Null; no more caches."
+                        if cache_type == 0x00 {
+                            break;
+                        }
+
+                        let max_cores_sharing_cache = match cache_level {
+                            // CacheLevel = Level 1 or Level 2
+                            0b001 | 0b010 => 1,
+                            // CacheLevel = Level 3
+                            0b011 => {
+                                // This is fraught: Propolis and Nexus have an
+                                // implicit agreement that 8000_001D (and
+                                // 8000_0006) describe Zen 3 to Zen 5-like L3
+                                // caches: 8 cores sharing each L3, times SMT.
+                                // The cache-sharing relationship between
+                                // processors is not well-described in any kind
+                                // of VM configuration, for the time being, but
+                                // this happens to be a common factor across all
+                                // of Milan and Turin.
+                                8
+                            }
+                            other => {
+                                return Err(
+                                    SpecializeError::IncompatibleTopology {
+                                        leaf: 0x8000_001d,
+                                        value: other,
+                                        why: Some(
+                                            "Unknown extended cache level",
+                                        ),
+                                    },
+                                );
+                            }
+                        };
+
+                        let max_num_sharing_cache = if self.has_smt {
+                            max_cores_sharing_cache * 2
+                        } else {
+                            max_cores_sharing_cache
+                        };
+
+                        let num_sharing_cache =
+                            std::cmp::min(max_num_sharing_cache, num_vcpu);
+
+                        let shifted_num_sharing_cache =
+                            (num_sharing_cache - 1) << 14;
+
+                        if shifted_num_sharing_cache
+                            & !EXT1D_EAX_NUM_SHARING_CACHE_MASK
+                            != 0
+                        {
+                            return Err(
+                                SpecializeError::IncompatibleTopology {
+                                    leaf: 0x8000_001d,
+                                    value: num_sharing_cache,
+                                    why: Some(
+                                        "Computed NumSharingCache beyond what \
+                                        8000_001d can express",
+                                    ),
+                                },
+                            );
+                        }
+
+                        entry.eax &= !EXT1D_EAX_NUM_SHARING_CACHE_MASK;
+                        entry.eax |= shifted_num_sharing_cache;
+                    }
+                }
                 TopoKind::Ext1E => {
                     let id = self.vcpuid.unwrap_or(0) as u32;
-                    let mut ebx = id;
+                    let mut ebx = 0;
                     if self.has_smt {
                         // bits 15:8 hold the zero-based threads-per-compute-unit
                         ebx |= 0x100;
+                        // bits 7:0 hold the compute-unit-id. a "compute unit"
+                        // is "one or more physical cores", so it is an
+                        // arbitrary choice to pick the upper bits of APIC IDs
+                        // as the compute unit ID.
+                        let compute_unit_id: u8 =
+                            (id >> 1).try_into().map_err(|_| {
+                                SpecializeError::IncompatibleTopology {
+                                    leaf: 0x8000_001e,
+                                    value: id,
+                                    why: Some(
+                                        "Need a more coarse compute unit ID \
+                                     for leaf 8000_001e and more than \
+                                     256 processors!",
+                                    ),
+                                }
+                            })?;
+                        ebx |= compute_unit_id as u32;
+                    } else {
+                        // No SMT means the zero-based threads-per-compute-unit is 0.
+                        ebx &= !0x0000ff00;
+                        // bits 7:0 hold the compute-unit-id. Like above, the
+                        // compute unit ID selection is arbitrary (that we know
+                        // of).
+                        let compute_unit_id: u8 =
+                            id.try_into().map_err(|_| {
+                                SpecializeError::IncompatibleTopology {
+                                    leaf: 0x8000_001e,
+                                    value: id,
+                                    why: Some(
+                                        "Need a more coarse compute unit ID \
+                                     for leaf 8000_001e and more than \
+                                     256 processors!",
+                                    ),
+                                }
+                            })?;
+                        ebx |= compute_unit_id as u32;
                     }
                     set.insert(
                         CpuidIdent::leaf(leaf),
@@ -458,7 +652,19 @@ impl Specializer {
                             ecx: 0,
                             edx: 0,
                         },
-                    );
+                    )?;
+
+                    let ext_features = CpuidIdent::leaf(0x8000_0001);
+                    // If the CPUID profile defines leaf 0x8000_001E, we should
+                    // also set the bit in Extended Processor and Feature
+                    // Identifier that indicates the extended topology leaves
+                    // are meaningful.
+                    if let Some(features) = set.get_mut(ext_features) {
+                        // APM volume 3, "CPUID Fn8000_0001_ECX Feature
+                        // Identifiers"
+                        const TOPO_EXTENSIONS_BIT: u32 = 1 << 22;
+                        features.ecx |= TOPO_EXTENSIONS_BIT;
+                    }
                 }
             }
         }
@@ -471,12 +677,18 @@ impl Specializer {
     Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, strum::EnumIter,
 )]
 pub enum TopoKind {
+    /// Leaf 0x1 (AMD and Intel `LogicalProcessorCount`)
+    Std1 = 0x1,
     /// Leaf 0x4 (legacy Intel cache topology with some CPU information)
     Std4 = 0x4,
     /// Leaf 0xB AMD (and legacy on Intel)
     StdB = 0xb,
     /// Leaf 0x1F (Intel)
     Std1F = 0x1f,
+    /// LEAF 0x80000008 (AMD)
+    Ext8 = 0x80000008,
+    /// LEAF 0x8000001D (AMD)
+    Ext1D = 0x8000001d,
     /// LEAF 0x8000001E (AMD)
     Ext1E = 0x8000001e,
 }
@@ -485,10 +697,17 @@ impl TopoKind {
     /// Return an iterator of the CPU topology information that Propolis
     /// supports specializing. This is intended as a "reasonable default" for
     /// CPUID profile specialization.
-    pub fn supported() -> std::array::IntoIter<Self, 2> {
-        // Topology leaves 1Fh and 8000_001E are partially or entirely TODO, so
-        // we can't specialize them.
-        [TopoKind::Std4, TopoKind::StdB].into_iter()
+    pub fn supported() -> std::array::IntoIter<Self, 6> {
+        // Topology leaf 1Fh is entirely TODO, so we can't specialize it.
+        [
+            TopoKind::Std1,
+            TopoKind::Std4,
+            TopoKind::StdB,
+            TopoKind::Ext8,
+            TopoKind::Ext1D,
+            TopoKind::Ext1E,
+        ]
+        .into_iter()
     }
 }
 

@@ -72,7 +72,7 @@ pub struct Framework {
     pub(crate) tmp_directory: Utf8PathBuf,
     pub(crate) log_config: LogConfig,
 
-    pub(crate) default_guest_cpus: u8,
+    pub(crate) default_guest_cpus: u16,
     pub(crate) default_guest_memory_mib: u64,
     pub(crate) default_guest_os_artifact: String,
     pub(crate) default_bootrom_artifact: String,
@@ -110,7 +110,7 @@ pub struct FrameworkParameters<'a> {
     pub artifact_toml: Utf8PathBuf,
     pub log_config: LogConfig,
 
-    pub default_guest_cpus: u8,
+    pub default_guest_cpus: u16,
     pub default_guest_memory_mib: u64,
     pub default_guest_os_artifact: String,
     pub default_bootrom_artifact: String,
@@ -156,6 +156,14 @@ impl TestCtx {
     /// artifact.
     pub async fn default_guest_os_kind(&self) -> anyhow::Result<GuestOsKind> {
         self.framework.default_guest_os_kind().await
+    }
+
+    /// The default number of vCPUs that PHD test VMs will be started with.
+    ///
+    /// The represented topology of these vCPUs, by default, is
+    /// `CpuTopology::single_socket_smt()`.
+    pub fn default_guest_cpus(&self) -> u16 {
+        self.framework.default_guest_cpus
     }
 
     /// Indicates whether the disk factory in this framework supports the

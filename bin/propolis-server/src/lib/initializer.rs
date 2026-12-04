@@ -4,7 +4,7 @@
 
 use std::convert::TryInto;
 use std::fs::File;
-use std::num::{NonZeroU8, NonZeroUsize};
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::os::unix::fs::FileTypeExt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,11 +51,12 @@ use propolis::intr_pins;
 use propolis::vmm::{self, Builder, Machine};
 use propolis::vsock::GuestCid;
 use propolis_api_types::instance::InstanceProperties;
+use propolis_api_types::instance_spec::components::board::TopoAction;
+use propolis_api_types::instance_spec::components::board::TopoLeaves;
 use propolis_api_types::instance_spec::components::devices::SerialPortNumber;
 use propolis_api_types::instance_spec::{self, SpecKey};
 use propolis_types::{CpuidIdent, CpuidVendor};
 use slog::info;
-use strum::IntoEnumIterator;
 use thiserror::Error;
 
 // XXX: completely arb for now
@@ -119,6 +120,9 @@ pub enum MachineInitError {
     #[error("failed to start attestation server")]
     AttestationServer(#[source] std::io::Error),
 
+    #[error("unsupported VM configuration")]
+    UnsupportedCpuConfig(&'static str),
+
     #[cfg(feature = "falcon")]
     #[error("softnpu p9 device missing")]
     SoftNpuP9Missing,
@@ -141,6 +145,30 @@ fn get_spec_guest_ram_limits(spec: &Spec) -> (usize, usize) {
     let lowmem = memsize.min(3 * GB);
     let highmem = memsize.saturating_sub(3 * GB);
     (lowmem, highmem)
+}
+
+#[derive(Debug)]
+struct TopoActions {
+    leaves_to_clear: Vec<TopoKind>,
+    leaves_to_set: Vec<TopoKind>,
+}
+
+impl TopoActions {
+    fn new() -> Self {
+        Self { leaves_to_clear: Vec::new(), leaves_to_set: Vec::new() }
+    }
+    fn update(&mut self, action: TopoAction, leaf: TopoKind) {
+        match action {
+            TopoAction::Ignore => {}
+            TopoAction::Clear => {
+                self.leaves_to_clear.push(leaf);
+            }
+            TopoAction::Specialize => {
+                self.leaves_to_clear.push(leaf);
+                self.leaves_to_set.push(leaf);
+            }
+        }
+    }
 }
 
 pub fn build_instance(
@@ -1229,7 +1257,7 @@ impl MachineInitializer<'_> {
     fn generate_smbios(
         &self,
         bootrom_version: &Option<String>,
-    ) -> smbios::TableBytes {
+    ) -> Result<smbios::TableBytes, MachineInitError> {
         use smbios::table::{type0, type1, type16, type4};
 
         let rom_size =
@@ -1337,7 +1365,40 @@ impl MachineInitializer<'_> {
             .and_then(|vals| propolis::cpuid::parse_brand_string(vals).ok())
             .unwrap_or_default();
 
-        let smb_type4 = smbios::table::Type4 {
+        let num_cpus: u8 = self.spec.board.cpus.try_into().map_err(|_| {
+            MachineInitError::UnsupportedCpuConfig(
+                "more CPUs than expressible in Type 4 SMBIOS v2.7 tables",
+            )
+        })?;
+
+        let has_smt = self.spec.board.cpu_topology.has_smt;
+        let thread_count = num_cpus;
+        // Note that propolis-server checks more than just has_smt, unlike
+        // propolis-standalone.  Before CPU topologies were configurable, Type 4
+        // tables happened to omit HARDWARE_THREAD, even if `has_smt` was set.
+        // Likewise, the core count did not reflect SMT, even if we hoped CPUID
+        // would.  This happened to be fine in an Oxide rack, because the
+        // initial topology also happened to be single (non-SMT) threads
+        // per-socket. Conversely, this was wrong on Intel, where the guest
+        // topology was one socket with SMT, but these details were not
+        // reflected in the SMBIOS Type 4 table.
+        //
+        // At some point we will likely alter the meaning of has_smt in specs so
+        // that this bool can be taken as-is (see Propolis#1265 at the least)
+        let non_legacy_smt =
+            has_smt && !self.spec.board.has_legacy_cpu_topology();
+        let core_count = if non_legacy_smt {
+            if !num_cpus.is_multiple_of(2) {
+                return Err(MachineInitError::UnsupportedCpuConfig(
+                    "SMT requires an even number of vCPUs",
+                ));
+            }
+            num_cpus / 2
+        } else {
+            num_cpus
+        };
+
+        let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
             proc_family,
             proc_manufacturer,
@@ -1346,14 +1407,18 @@ impl MachineInitializer<'_> {
             status: type4::ProcStatus::Enabled,
             // unknown
             proc_upgrade: 0x2,
-            // make core and thread counts equal for now
-            core_count: self.spec.board.cpus,
-            core_enabled: self.spec.board.cpus,
-            thread_count: self.spec.board.cpus,
+            core_count,
+            core_enabled: core_count,
+            thread_count,
             proc_characteristics: type4::Characteristics::IS_64_BIT
                 | type4::Characteristics::MULTI_CORE,
             ..Default::default()
         };
+
+        if non_legacy_smt {
+            smb_type4.proc_characteristics |=
+                type4::Characteristics::HARDWARE_THREAD;
+        }
 
         let memsize_bytes = (self.spec.board.memory_mb as usize) * MB;
         let mut smb_type16 = smbios::table::Type16 {
@@ -1391,7 +1456,7 @@ impl MachineInitializer<'_> {
         smb_tables.add(0x1700.into(), &smb_type17).unwrap();
         smb_tables.add(0x3200.into(), &smb_type32).unwrap();
 
-        smb_tables.commit()
+        Ok(smb_tables.commit())
     }
 
     fn generate_e820(&self) -> Result<Entry, MachineInitError> {
@@ -1478,7 +1543,7 @@ impl MachineInitializer<'_> {
     fn generate_acpi_tables(
         &self,
         acpi_variant: acpi::AcpiVariant,
-        cpus: u8,
+        cpus: u16,
     ) -> Result<fwcfg::formats::AcpiTables, MachineInitError> {
         let (lowmem, _) = get_spec_guest_ram_limits(self.spec);
         let generators: Vec<_> = self
@@ -1518,7 +1583,7 @@ impl MachineInitializer<'_> {
     /// Should not be called before [`Self::initialize_rom()`].
     pub fn initialize_fwcfg(
         &mut self,
-        cpus: u8,
+        cpus: u16,
         bootrom_version: &Option<String>,
         acpi_variant: acpi::AcpiVariant,
     ) -> Result<Arc<ramfb::RamFb>, MachineInitError> {
@@ -1531,7 +1596,7 @@ impl MachineInitializer<'_> {
             .map_err(|e| MachineInitError::FwcfgInsertFailed("cpu count", e))?;
 
         let smbios::TableBytes { entry_point, structure_table } =
-            self.generate_smbios(bootrom_version);
+            self.generate_smbios(bootrom_version)?;
         fwcfg
             .insert_named(
                 "etc/smbios/smbios-tables",
@@ -1589,11 +1654,54 @@ impl MachineInitializer<'_> {
         Ok(ramfb)
     }
 
+    /// Specifics of the guest vCPU topology are dictated by the VM's virtual
+    /// platform, which may not include all supported topology leaves.
+    fn topo_cpuid_actions(&self) -> Result<TopoActions, MachineInitError> {
+        // This is trying to find a local minima of annoying.. taking a
+        // `HashSet<TopoKind>` (or two) in the API directly leaves me a bit
+        // concerned that a caller providing `[Std4, Std4, Ext8, Ext1E]` would
+        // not easily see the mistake.
+        //
+        // The hope is that taking explicit fields helps guard against some
+        // kinds of errors, at the cost of us having some glue to do here. But
+        // *this* code is unlikely to change on a whim whereas users of the
+        // propolis-server API may be more fleeting (such as hand-crafted json
+        // in ad-hoc use, propolis-cli, etc)
+        let mut topo_actions = TopoActions::new();
+
+        let TopoLeaves { std_1, std_4, std_b, std_1f, ext_8, ext_1d, ext_1e } =
+            self.spec.board.cpu_topology.topo_leaves;
+
+        topo_actions.update(std_1, TopoKind::Std1);
+        topo_actions.update(std_4, TopoKind::Std4);
+        topo_actions.update(std_b, TopoKind::StdB);
+        topo_actions.update(std_1f, TopoKind::Std1F);
+        topo_actions.update(ext_8, TopoKind::Ext8);
+        topo_actions.update(ext_1d, TopoKind::Ext1D);
+        topo_actions.update(ext_1e, TopoKind::Ext1E);
+        Ok(topo_actions)
+    }
+
     /// Initialize virtual CPUs by first setting their capabilities, inserting
     /// them into the device map, and then, if a kstat sampler is provided,
     /// tracking their kstats.
     pub async fn initialize_cpus(&mut self) -> Result<(), MachineInitError> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
+
+        let cpus = self.spec.board.cpus;
+        let sockets = self.spec.board.cpu_topology.sockets;
+        if !cpus.is_multiple_of(sockets) {
+            return Err(MachineInitError::UnsupportedCpuConfig(
+                "vCPUs do not evenly divide into sockets",
+            ));
+        }
+        // Note that if `self.spec.board.has_legacy_cpu_topology()`, the
+        // computed cpus_per_socket is effectively ignored.
+        let cpus_per_socket = cpus / sockets;
+
+        let topo_actions = self.topo_cpuid_actions()?;
+        info!(self.log, "computed cpu topo actions {:?}", topo_actions);
+
         for vcpu in self.machine.vcpus.iter() {
             // Report that the guest is running on bhyve.
             //
@@ -1605,33 +1713,18 @@ impl MachineInitializer<'_> {
                     requests to set hypervisor leaves",
             );
 
-            // Instead of `TopoKind::supported`, we use an intentionally-reduced
-            // list of Intel-only leaves for the moment. This is because if we
-            // specialize leaves used by AMD (or just both vendors), we'll
-            // change the topology a guest sees.
-            //
-            // The initial CPU platform defined in Nexus (Omicron#8728) hews to
-            // the pre-specialization topology, which won't have leaf B at all.
-            // Before that is sent, though, we'll see the present-but-zero
-            // leaves from bhyve, which we would happily specialize into
-            // something reflecting the guest if requested here. Once
-            // Omicron#8728 lands and propolis-server receives explicit CPUID
-            // profiles, we can add AMD leaves here too.
-            let cpu_topo_leaves = [TopoKind::Std4];
+            let has_smt = self.spec.board.cpu_topology.has_smt;
 
-            let specialized = propolis::cpuid::Specializer::new()
-                .with_vcpu_count(
-                    NonZeroU8::new(self.spec.board.cpus).unwrap(),
-                    true,
-                )
-                .with_vcpuid(vcpu.id)
-                .with_cache_topo()
-                .clear_cpu_topo(TopoKind::iter())
-                .with_cpu_topo(cpu_topo_leaves.into_iter())
-                .execute(set)
-                .map_err(|e| {
-                    MachineInitError::CpuidSpecializationFailed(vcpu.id, e)
-                })?;
+            let specialized = propolis::cpuid::Specializer::new(
+                NonZeroU16::new(cpus_per_socket).unwrap(),
+            )
+            .with_cpu_topo(has_smt, topo_actions.leaves_to_set.iter().copied())
+            .with_vcpuid(vcpu.id)
+            .clear_cpu_topo(topo_actions.leaves_to_clear.iter().copied())
+            .execute(set)
+            .map_err(|e| {
+                MachineInitError::CpuidSpecializationFailed(vcpu.id, e)
+            })?;
 
             info!(self.log, "setting CPUID for vCPU";
                     "vcpu" => vcpu.id,

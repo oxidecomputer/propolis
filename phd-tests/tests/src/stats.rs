@@ -221,14 +221,13 @@ async fn instance_vcpu_stats(ctx: &TestCtx) {
             features: [HyperVFeatureFlag::ReferenceTsc].into_iter().collect(),
         },
     );
-    // Having one CPU simplifies the math for time expectations later in the
-    // test. One CPU means one second per second of time across all one vCPU's
-    // microstates, and if we have caused guest load the guest vCPU should
-    // be in "run" basically entirely until the load completes.
-    //
-    // Using the (configurable!) default "could" work, but this lets us avoid
-    // having to for additional probably-idle CPUs.
-    vm_config.cpus(1);
+    // It would be somewhat simpler to have one test vCPU, and not have to scale
+    // values for asserting on kstat measurements below. But PHD doesn't
+    // currently have a way to request a single-socket no-SMT VM - since we'd
+    // have to use at least two vCPUs, we can just use the framework default and
+    // do the math in its terms.
+    let test_vcpus = ctx.default_guest_cpus();
+    vm_config.cpus(test_vcpus);
 
     let mut vm = ctx.spawn_vm(&vm_config, Some(&env)).await?;
 
@@ -306,13 +305,13 @@ async fn instance_vcpu_stats(ctx: &TestCtx) {
     // variable-time CI. We'll validate idle time measurements separately,
     // below.
 
-    // Idle time boundaries are a little differnt than running time boundaries
-    // because it's more difficult to stop counting to idle vCPU time than it is
-    // to stop counting running vCPU time. Instead, the maximum amount of idling
+    // Idle time boundaries are a little different than running time boundaries
+    // because it's more difficult to stop counting idle vCPU time than it is to
+    // stop counting running vCPU time. Instead, the maximum amount of idling
     // time we might measure is however long it takes to get the initial kstat
     // readings, plus how long the idle time takes, plus however long it takes
-    // to get final kstat readings. The miminum amount of idling time is
-    // the time elapsed since just after the initial kstat readings.
+    // to get final kstat readings. The miminum amount of idling time is the
+    // time elapsed since just after the initial kstat readings.
     let max_idle_start = std::time::SystemTime::now();
     let idle_start_metrics = vm_metrics_snapshot(&sampler).await;
     let idle_start = std::time::SystemTime::now();
@@ -325,25 +324,29 @@ async fn instance_vcpu_stats(ctx: &TestCtx) {
     // introduce as much as a full Oximeter sample interval of additional idle
     // vCPU, and is we why wait to measure idle time until *after* getting new
     // Oximeter metrics.
-    let max_idle_time = max_idle_start.elapsed().expect("time goes forwards");
-    let idle_time = idle_start.elapsed().expect("time goes forwards");
-    trace!("measured idle time {:?}", idle_time);
+    let wall_max_idle_time =
+        max_idle_start.elapsed().expect("time goes forwards");
+    let wall_idle_time = idle_start.elapsed().expect("time goes forwards");
+    trace!("measured idle time {:?}", wall_idle_time);
 
     let idle_delta = (now_metrics.vcpu_state_total(&VcpuState::Idle)
         - idle_start_metrics.vcpu_state_total(&VcpuState::Idle))
         as u128;
 
     // We've idled for at least 20 seconds. The guest may not be fully idle (its
-    // OS is still running on its sole CPU, for example), so we test that the
-    // guest was just mostly idle for the time period.
+    // OS is still running, for example), so we test that the guest was just
+    // mostly idle for the time period.
+    let max_guest_idle_delta =
+        wall_max_idle_time.as_nanos() * test_vcpus as u128;
+    let min_guest_idle_delta = ((wall_idle_time.as_nanos() * test_vcpus as u128)
+        as f64
+        * TOLERANCE) as u128;
     assert!(
-        idle_delta < max_idle_time.as_nanos(),
+        idle_delta < max_guest_idle_delta,
         "{} < {}",
         idle_delta as f64 / NANOS_PER_SEC,
-        idle_time.as_nanos() as f64 / NANOS_PER_SEC
+        max_guest_idle_delta as f64 / NANOS_PER_SEC
     );
-    let min_guest_idle_delta =
-        (idle_time.as_nanos() as f64 * TOLERANCE) as u128;
     assert!(
         idle_delta > min_guest_idle_delta,
         "{} > {}",
@@ -413,10 +416,14 @@ async fn instance_vcpu_stats(ctx: &TestCtx) {
     }
 
     // Waiting is a similar but more constrained situation as `emul`: time when
-    // the vCPU was runnable but not *actually* running. This should be a very
+    // a vCPU was runnable but not *actually* running. This should be a very
     // short duration, and on my workstation this is around 400 microseconds.
     // Again, test against a significantly larger threshold in case CI is
     // extremely slow.
+    //
+    // This is *not* scaled by test_vcpus on the expectation that whatever
+    // background noise comes from default guest OS services, that probably does
+    // not scale by vCPUs either.
     const WAIT_LIMIT: u128 = Duration::from_millis(20).as_nanos();
     assert!(
         full_waiting_delta < WAIT_LIMIT,
