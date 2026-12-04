@@ -431,7 +431,7 @@ impl Specializer {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
                             value: num_vcpu,
-                            why: Some("Leaf B.1 would have EAX=0"),
+                            why: Some("Leaf B.0 would have EAX=0"),
                         });
                     }
                     // TODO: Not wholly clear if we should just set this to
@@ -539,7 +539,7 @@ impl Specializer {
                                         leaf: 0x8000_001d,
                                         value: other,
                                         why: Some(
-                                            "Unknown extended cache type",
+                                            "Unknown extended cache level",
                                         ),
                                     },
                                 );

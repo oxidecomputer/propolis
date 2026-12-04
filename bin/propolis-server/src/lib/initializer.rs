@@ -1691,7 +1691,7 @@ impl MachineInitializer<'_> {
         let cpus_per_socket = if self.spec.board.has_legacy_cpu_topology() {
             // For most leaves, Nexus maintains backwards compatibility by
             // setting topology bits as needed and asking Propolis to ignore
-            // tpology bits in those leaves. Leaf 1 is not yet configurable, so
+            // topology bits in those leaves. Leaf 1 is not yet configurable, so
             // for the time being Propolis does its part to maintain backwards
             // compatibility for the initial virtual platform.
             //
