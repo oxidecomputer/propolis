@@ -32,7 +32,7 @@ impl CpuTopology {
             // platforms" state of a propolis-server VM. The value of `std_4`
             // has no bearing on the behavior of an Oxide rack's VMs.
             topo_leaves: TopoLeaves {
-                std_1: TopoAction::Specialize,
+                std_1: TopoAction::Ignore,
                 std_4: TopoAction::Specialize,
                 std_b: TopoAction::Clear,
                 std_1f: TopoAction::Clear,
