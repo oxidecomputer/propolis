@@ -1669,9 +1669,10 @@ impl MachineInitializer<'_> {
         // in ad-hoc use, propolis-cli, etc)
         let mut topo_actions = TopoActions::new();
 
-        let TopoLeaves { std_4, std_b, std_1f, ext_8, ext_1d, ext_1e } =
+        let TopoLeaves { std_1, std_4, std_b, std_1f, ext_8, ext_1d, ext_1e } =
             self.spec.board.cpu_topology.topo_leaves;
 
+        topo_actions.update(std_1, TopoKind::Std1);
         topo_actions.update(std_4, TopoKind::Std4);
         topo_actions.update(std_b, TopoKind::StdB);
         topo_actions.update(std_1f, TopoKind::Std1F);
@@ -1688,27 +1689,15 @@ impl MachineInitializer<'_> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
         let cpus = self.spec.board.cpus;
-        let cpus_per_socket = if self.spec.board.has_legacy_cpu_topology() {
-            // For most leaves, Nexus maintains backwards compatibility by
-            // setting topology bits as needed and asking Propolis to ignore
-            // topology bits in those leaves. Leaf 1 is not yet configurable, so
-            // for the time being Propolis does its part to maintain backwards
-            // compatibility for the initial virtual platform.
-            //
-            // Leaf 1 should be added to TopoKind in the future, at which point
-            // Nexus can set it up matching the rest of the initial platform's
-            // topology, instruct Propolis to ignore leaf 1's
-            // LogicalProcessorCount, and we can delete this arm entirely.
-            cpus
-        } else {
-            let sockets = self.spec.board.cpu_topology.sockets;
-            if !cpus.is_multiple_of(sockets) {
-                return Err(MachineInitError::UnsupportedCpuConfig(
-                    "vCPUs do not evenly divide into sockets",
-                ));
-            }
-            cpus / sockets
-        };
+        let sockets = self.spec.board.cpu_topology.sockets;
+        if !cpus.is_multiple_of(sockets) {
+            return Err(MachineInitError::UnsupportedCpuConfig(
+                "vCPUs do not evenly divide into sockets",
+            ));
+        }
+        // Note that if `self.spec.board.has_legacy_cpu_topology()`, the
+        // computed cpus_per_socket is effectively ignored.
+        let cpus_per_socket = cpus / sockets;
 
         let topo_actions = self.topo_cpuid_actions()?;
         info!(self.log, "computed cpu topo actions {:?}", topo_actions);

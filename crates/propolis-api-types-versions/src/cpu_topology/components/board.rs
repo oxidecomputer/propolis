@@ -30,6 +30,7 @@ pub enum TopoAction {
 #[derive(Copy, Clone, PartialEq, Deserialize, Serialize, Debug, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TopoLeaves {
+    pub std_1: TopoAction,
     pub std_4: TopoAction,
     pub std_b: TopoAction,
     pub std_1f: TopoAction,

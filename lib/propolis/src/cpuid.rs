@@ -149,21 +149,6 @@ impl Specializer {
         if self.has_smt {
             if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
                 ent.edx |= 0x1 << 28;
-                // bits 23:16 contain max IDs for logical CPUs in package
-                // TODO: what is in this leaf when `num_vcpu` saturates u8?
-                let logical_procs: u8 =
-                    self.num_vcpu.get().try_into().map_err(|_| {
-                        SpecializeError::IncompatibleTopology {
-                            leaf: 1,
-                            value: self.num_vcpu.get() as u32,
-                            why: Some(
-                                "Don't know how to set CPUID leaf 1 processor \
-                                 count if there are more than 254 threads!",
-                            ),
-                        }
-                    })?;
-                ent.ebx &= !0xff0000;
-                ent.ebx |= u32::from(logical_procs) << 16;
             }
         }
 
@@ -213,6 +198,16 @@ impl Specializer {
                 // We aren't fixing up this leaf, we're just asked to entirely
                 // discard it.
                 match topo {
+                    TopoKind::Std1 => {
+                        return Err(SpecializeError::IncompatibleTopology {
+                            leaf: 1,
+                            value: 0,
+                            why: Some(
+                                "CPUID leaf 1 topology action must \
+                                 be Ignore or Specialize",
+                            ),
+                        });
+                    }
                     TopoKind::Std4 | TopoKind::StdB => {
                         // To "clear" the topology indicated by leaves 4 or Bh,
                         // we'll remove all subleaves.
@@ -294,6 +289,29 @@ impl Specializer {
             }
 
             match topo {
+                TopoKind::Std1 => {
+                    let Some(ent) = set.get_mut(CpuidIdent::leaf(leaf)) else {
+                        // It is weird, but not necessarily illegal, to not have
+                        // a CPUID leaf 1?
+                        continue;
+                    };
+                    // bits 23:16 contain max IDs for logical CPUs in package
+                    // TODO: what is in this leaf when `num_vcpu` saturates u8?
+                    let logical_procs: u8 =
+                        self.num_vcpu.get().try_into().map_err(|_| {
+                            SpecializeError::IncompatibleTopology {
+                                leaf: 1,
+                                value: self.num_vcpu.get() as u32,
+                                why: Some(
+                                    "Don't know how to set CPUID leaf 1 \
+                                     processor count if there are more than \
+                                     254 threads!",
+                                ),
+                            }
+                        })?;
+                    ent.ebx &= !0xff0000;
+                    ent.ebx |= u32::from(logical_procs) << 16;
+                }
                 TopoKind::Std4 => {
                     // Leaf 4 is reserved by AMD, but Intel includes some
                     // topology information here that OSes may use. From the
@@ -659,6 +677,8 @@ impl Specializer {
     Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, strum::EnumIter,
 )]
 pub enum TopoKind {
+    /// Leaf 0x1 (AMD and Intel `LogicalProcessorCount`)
+    Std1 = 0x1,
     /// Leaf 0x4 (legacy Intel cache topology with some CPU information)
     Std4 = 0x4,
     /// Leaf 0xB AMD (and legacy on Intel)

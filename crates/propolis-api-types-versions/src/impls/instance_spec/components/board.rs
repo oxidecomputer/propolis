@@ -20,9 +20,11 @@ impl CpuTopology {
             has_smt: true,
             sockets,
             // The initial CPU topology as presented was even funkier than
-            // simply "vCPU-many single-thread sockets"; we would report SMT
-            // (above), pass a pre-defined leaf Ext8 as-is, if set, but clear
-            // topology information from CPUID leaves Bh and 8000_001Eh.
+            // simply "vCPU-many single-thread sockets"; leaf 1
+            // LogicalProcessorCount would be the number of vCPUs, pass a
+            // pre-defined leaf Ext8 as-is that has a zeroed NC. Topology
+            // information was zeroed, describing subleaves under Bh and leaf
+            // 8000_001Eh.
             //
             // Intel-only CPUID leaf 4h would be specialized when this initial
             // CPU topology was the default - it is only included here for
@@ -30,6 +32,7 @@ impl CpuTopology {
             // platforms" state of a propolis-server VM. The value of `std_4`
             // has no bearing on the behavior of an Oxide rack's VMs.
             topo_leaves: TopoLeaves {
+                std_1: TopoAction::Specialize,
                 std_4: TopoAction::Specialize,
                 std_b: TopoAction::Clear,
                 std_1f: TopoAction::Clear,
@@ -45,6 +48,7 @@ impl CpuTopology {
             has_smt: true,
             sockets: 1,
             topo_leaves: TopoLeaves {
+                std_1: TopoAction::Specialize,
                 std_4: TopoAction::Specialize,
                 std_b: TopoAction::Specialize,
                 // This Intel-only leaf is not yet supported for specializing.
