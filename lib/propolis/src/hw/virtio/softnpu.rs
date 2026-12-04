@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{Error, Result, Write},
+    io::{Result, Write},
     sync::{Arc, Mutex},
     thread::{sleep, spawn},
     time::Duration,
@@ -31,8 +31,8 @@ use super::{
 use softnpu::p4rs::{self, packet_in, packet_out, Pipeline};
 use softnpu::ManagementRequest;
 
+use super::softnpu_link::DataLink;
 use crate::hw::virtio::p9fs::{write_error, P9Handler, PciVirtio9pfs};
-use dlpi::sys::dlpi_recvinfo_t;
 use lazy_static::lazy_static;
 use libc::ENOTSUP;
 use libloading::os::unix::{Library, Symbol, RTLD_NOW};
@@ -57,8 +57,7 @@ pub const SOFTNPU_TTY: &str = "/dev/tty03";
 ///
 /// A SoftNpu instance can support a variable number of ports. These ports are
 /// specified by the user as data link names through propolis configuration.
-/// SoftNpu establishes a dlpi handle on each configured data link to perform
-/// packet i/o.
+/// SoftNpu opens each configured data link to perform packet i/o.
 ///
 /// When a SoftNpu device is instantiated there is no P4 program that runs by
 /// default. A program must be loaded onto the emulated ASIC just like a real
@@ -73,9 +72,10 @@ pub const SOFTNPU_TTY: &str = "/dev/tty03";
 /// export this symbol automatically.
 ///
 /// Once a pre-compiled P4 program is loaded, the Pipeline object from that
-/// program is used to process packets. SoftNpu uses the illumos dlpi interface
-/// to send and receive raw Ethernet frames from the data link devices it has
-/// been configured with. Each frame received is processed with the loaded
+/// program is used to process packets. SoftNpu uses dlpi on illumos, and a
+/// packet socket on Linux, to send and receive raw Ethernet frames from the
+/// data link devices it has been configured with. Each frame received is
+/// processed with the loaded
 /// pipeline. If the pipeline invocation returns an egress port, then the egress
 /// packet returned by the pipeline will be sent out that port. If no egress
 /// port is returned, the packet is dropped.
@@ -128,8 +128,8 @@ pub struct PciVirtioSoftNpuPort {
     /// Virtio state to guest
     virtio_state: Arc<PortVirtioState>,
 
-    /// dlpi handle for external i/o
-    data_handles: Vec<dlpi::DlpiHandle>,
+    /// data link for external i/o
+    data_handles: Vec<DataLink>,
 
     mac: [u8; 6],
 
@@ -207,24 +207,12 @@ impl SoftNpu {
         [0xa8, 0x40, 0x25, m[0], m[1], m[2]]
     }
 
-    /// Set up a dlpi handle for each data link.
-    fn data_handles(data_links: &Vec<String>) -> Result<Vec<dlpi::DlpiHandle>> {
-        let mut handles = Vec::new();
-        for x in data_links {
-            let h = dlpi::open(x, dlpi::sys::DLPI_RAW)?;
-            set_rx_buffer_size(h, RX_BUFFER_SIZE)?;
-
-            // Although we bind to the IPv6 SAP (Ethertype), the DL_PROMISC_SAP
-            // allows us to pick up everything. Binding to *something* to start
-            // with appears to be required to get packets.
-            dlpi::bind(h, 0x86dd)?;
-            dlpi::promisc_on(h, dlpi::sys::DL_PROMISC_MULTI)?;
-            dlpi::promisc_on(h, dlpi::sys::DL_PROMISC_SAP)?;
-            dlpi::promisc_on(h, dlpi::sys::DL_PROMISC_PHYS)?;
-            dlpi::promisc_on(h, dlpi::sys::DL_PROMISC_RX_ONLY)?;
-            handles.push(h);
-        }
-        Ok(handles)
+    /// Open each data link.
+    fn data_handles(data_links: &Vec<String>) -> Result<Vec<DataLink>> {
+        data_links
+            .iter()
+            .map(|name| DataLink::open(name, RX_BUFFER_SIZE))
+            .collect()
     }
 
     /// Start the management handler for servicing requests from the guest over
@@ -262,82 +250,6 @@ impl SoftNpu {
     }
 }
 
-#[repr(C)]
-struct StrIoctl {
-    ic_cmd: i32,
-    ic_timout: i32,
-    ic_len: i32,
-    ic_dp: *mut libc::c_char,
-}
-
-fn strioc<T>(fd: i32, cmd: i32, arg: &mut T) -> Result<()> {
-    #[cfg(target_os = "illumos")]
-    let rq = libc::I_STR;
-    #[cfg(not(target_os = "illumos"))]
-    let rq = 0xdeadbeef;
-
-    let mut si = StrIoctl {
-        ic_cmd: cmd,
-        ic_timout: -1,
-        ic_len: std::mem::size_of::<T>() as i32,
-        ic_dp: arg as *mut T as *mut libc::c_char,
-    };
-    if unsafe { libc::ioctl(fd, rq, &mut si as *mut StrIoctl) } < 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(())
-}
-
-// STREAMS uses a high water mark as a backpressure mechanism. When we hit the
-// high water mark, messages are dropped until we drain to the low water mark.
-// This essentially makes the high water mark a receive buffer size.
-//
-// For TCP on the STREAMS path (i.e. TPI consumers), it appears that the high
-// water mark is set to SO_RCVBUF which is 128000 bytes. However, for DLPI
-// the high water mark is not set and it defaults to 5120. This meaans we hit
-// the mark at the first jumbo frame and thrash from there.
-//
-// It seems the only way to influence this outside the kernel is pushing a
-// passthrough bufmod STREAMS module. So that's what we do here for the time
-// being.
-fn set_rx_buffer_size(h: dlpi::DlpiHandle, size: u32) -> Result<()> {
-    // <sys/bufmod.h>
-    const SBIOCSTIME: i32 = 0x4201; // ('B'<<8)|1
-    const SBIOCSCHUNK: i32 = 0x4204; // ('B'<<8)|4
-    const SBIOCSFLAGS: i32 = 0x4208; // ('B'<<8)|8
-    const SB_NO_HEADER: u32 = 0x02;
-    const SB_NO_PROTO_CVT: u32 = 0x04;
-    const SB_NO_DROPS: u32 = 0x10;
-
-    let fd = dlpi::fd(h)?;
-
-    // bufmod calculates the high water mark as 4*chunk + 512, do the
-    // inverse to get our target buffer size.
-    let mut chunk: u32 = size.saturating_sub(512) / 4;
-    // Put the bufmod in passthrough mode
-    let mut flags: u32 = SB_NO_HEADER | SB_NO_PROTO_CVT | SB_NO_DROPS;
-    // Disable chunking, still keeps the water mark that was applied for the
-    // supplied chunk. Yes this is relying on implicit behavior. Good motivation
-    // to get off DLPI entirely.
-    let mut zero = libc::timeval { tv_sec: 0, tv_usec: 0 };
-
-    // Push the STREAMS module
-    #[cfg(target_os = "illumos")]
-    let rq = libc::I_PUSH;
-    #[cfg(not(target_os = "illumos"))]
-    let rq = 0xdeadbeef;
-    if unsafe { libc::ioctl(fd, rq, c"bufmod".as_ptr()) } < 0 {
-        return Err(Error::last_os_error());
-    }
-
-    // Apply the chunk/flags/zero values described above.
-    strioc(fd, SBIOCSFLAGS, &mut flags)?;
-    strioc(fd, SBIOCSCHUNK, &mut chunk)?;
-    strioc(fd, SBIOCSTIME, &mut zero)?;
-
-    Ok(())
-}
-
 impl Lifecycle for SoftNpu {
     fn type_name(&self) -> &'static str {
         "softnpu"
@@ -372,7 +284,7 @@ impl Lifecycle for SoftNpu {
 impl PciVirtioSoftNpuPort {
     pub fn new(
         mac: [u8; 6],
-        data_handles: Vec<dlpi::DlpiHandle>,
+        data_handles: Vec<DataLink>,
         virtio: Arc<PortVirtioState>,
         pipeline: Arc<Mutex<Option<LoadedP4Program>>>,
         log: Logger,
@@ -533,7 +445,7 @@ impl PacketHandler {
     /// the specified interface index.
     fn run_ingress_packet_handler_thread(
         index: usize,
-        data_handles: Vec<dlpi::DlpiHandle>,
+        data_handles: Vec<DataLink>,
         virtio: Arc<PortVirtioState>,
         pipeline: Arc<Mutex<Option<LoadedP4Program>>>,
         log: Logger,
@@ -554,27 +466,19 @@ impl PacketHandler {
     /// index.
     fn run_ingress_packet_handler(
         index: usize,
-        data_handles: Vec<dlpi::DlpiHandle>,
+        data_handles: Vec<DataLink>,
         virtio: Arc<PortVirtioState>,
         pipeline: Arc<Mutex<Option<LoadedP4Program>>>,
         log: Logger,
     ) {
-        let dh = data_handles[index];
+        let dh = data_handles[index].clone();
         loop {
             //
-            // wait for a packet from dlpi
+            // wait for a packet from the data link
             //
-            let mut src = [0u8; dlpi::sys::DLPI_PHYSADDR_MAX];
             let mut msg = [0u8; MTU];
-            let mut recvinfo = dlpi_recvinfo_t::default();
-            let n = match dlpi::recv(
-                dh,
-                &mut src,
-                &mut msg,
-                -1, // block until we get something
-                Some(&mut recvinfo),
-            ) {
-                Ok((_, n)) => n,
+            let n = match dh.recv(&mut msg) {
+                Ok(n) => n,
                 Err(e) => {
                     error!(log, "rx error at index {}: {}", index, e);
                     continue;
@@ -609,7 +513,7 @@ impl PacketHandler {
     fn process_external_packet(
         index: usize,
         mut pkt: packet_in<'_>,
-        data_handles: &Vec<dlpi::DlpiHandle>,
+        data_handles: &Vec<DataLink>,
         virtio: &Arc<PortVirtioState>,
         pipeline: &mut Box<dyn Pipeline>,
         log: &Logger,
@@ -637,7 +541,7 @@ impl PacketHandler {
     /// loaded pipeline and forward it on to its destination.
     fn process_guest_packet(
         mut pkt: packet_in<'_>,
-        data_handles: &Vec<dlpi::DlpiHandle>,
+        data_handles: &Vec<DataLink>,
         pipeline: &mut Box<dyn Pipeline>,
         log: &Logger,
     ) {
@@ -659,10 +563,10 @@ impl PacketHandler {
         }
     }
 
-    /// Send a packet out an external port using dlpi.
+    /// Send a packet out an external port on its data link.
     fn send_packet_to_ext_port(
         pkt: &mut packet_out<'_>,
-        data_handles: &Vec<dlpi::DlpiHandle>,
+        data_handles: &Vec<DataLink>,
         port: u16,
         log: &Logger,
     ) {
@@ -670,14 +574,14 @@ impl PacketHandler {
             error!(log, "port out of range {} >= {}", port, data_handles.len());
             return;
         }
-        // get the dlpi handle for this port
-        let dh = data_handles[port as usize];
+        // get the data link for this port
+        let dh = &data_handles[port as usize];
 
         //TODO avoid copying the whole packet
         let mut out = pkt.header_data.clone();
         out.extend_from_slice(pkt.payload_data);
 
-        if let Err(e) = dlpi::send(dh, &[], out.as_slice(), None) {
+        if let Err(e) = dh.send(out.as_slice()) {
             error!(log, "tx (ext,0): {}", e);
         }
     }
@@ -938,6 +842,10 @@ pub struct SoftNpuP9Handler {
     radix: u16,
     log: Logger,
     pipeline: Arc<Mutex<Option<LoadedP4Program>>>,
+    /// The path of a build of the P4 program for the host. It is `Some` on
+    /// Linux, where the host cannot load the program that the guest supplies,
+    /// and it is loaded in place of that program.
+    host_program: Option<String>,
 }
 
 /// The file that a P4 program is written to while being streamed by the guest.
@@ -951,14 +859,42 @@ fn p4_active_file() -> String {
 }
 
 impl SoftNpuP9Handler {
+    /// On Linux, returns an error unless the `PROPOLIS_SOFTNPU_P4_PROGRAM`
+    /// environment variable is the path of a readable build of the P4 program
+    /// for this host.
     pub fn new(
         source: String,
         target: String,
         radix: u16,
         pipeline: Arc<Mutex<Option<LoadedP4Program>>>,
         log: Logger,
-    ) -> Self {
-        Self { source, target, radix, pipeline, log }
+    ) -> std::io::Result<Self> {
+        // The guest supplies the P4 program as a shared object that is built
+        // for illumos. A Linux host cannot load it and needs its own build of
+        // the same program.
+        #[cfg(target_os = "linux")]
+        let host_program = {
+            let path = std::env::var(P4_PROGRAM_ENV).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "{P4_PROGRAM_ENV} must name a Linux build of the P4 \
+                         program that the guest loads"
+                    ),
+                )
+            })?;
+            File::open(&path).map_err(|e| {
+                std::io::Error::new(
+                    e.kind(),
+                    format!("{P4_PROGRAM_ENV}={path}: {e}"),
+                )
+            })?;
+            Some(path)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let host_program = None;
+
+        Ok(Self { source, target, radix, pipeline, log, host_program })
     }
 
     /// This function is called while the program is being streamed in from the
@@ -1006,6 +942,7 @@ impl SoftNpuP9Handler {
     fn load_program(
         pipeline: Arc<Mutex<Option<LoadedP4Program>>>,
         radix: u16,
+        host_program: Option<String>,
         log: Logger,
     ) {
         let mut pl = pipeline.lock().unwrap();
@@ -1024,6 +961,18 @@ impl SoftNpuP9Handler {
             warn!(log, "copying p4 program file failed: {}", e);
             return;
         }
+
+        let active_path = match host_program {
+            Some(path) => {
+                info!(
+                    log,
+                    "loading {} in place of the p4 program from the guest",
+                    path
+                );
+                path
+            }
+            None => active_path,
+        };
 
         let lib = match unsafe { Library::open(Some(&active_path), RTLD_NOW) } {
             Ok(l) => l,
@@ -1050,6 +999,11 @@ impl SoftNpuP9Handler {
         let _ = pl.insert((lib, boxpipe));
     }
 }
+
+/// The environment variable that gives the path of the host's build of the P4
+/// program on Linux.
+#[cfg(target_os = "linux")]
+const P4_PROGRAM_ENV: &str = "PROPOLIS_SOFTNPU_P4_PROGRAM";
 
 /// Implement a very specific P9 handler that only implements file writes in
 /// order to load P4 programs.
@@ -1142,8 +1096,9 @@ impl P9Handler for SoftNpuP9Handler {
         let pipe = self.pipeline.clone();
         let log = self.log.clone();
         let radix = self.radix;
+        let host_program = self.host_program.clone();
 
-        spawn(move || Self::load_program(pipe, radix, log));
+        spawn(move || Self::load_program(pipe, radix, host_program, log));
 
         let response = Rclunk::new();
         let mut out = ispf::to_bytes_le(&response).unwrap();

@@ -54,7 +54,6 @@ p9ds = { workspace = true, optional = true }
 ispf = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 softnpu = { workspace = true, optional = true }
-dlpi = { workspace = true, optional = true }
 static_assertions = "1.1.0"
 
 [build-dependencies]
@@ -69,6 +68,9 @@ slog-async.workspace = true
 rand.workspace = true
 rand_pcg.workspace = true
 ron.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+dlpi = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kvm_api.workspace = true

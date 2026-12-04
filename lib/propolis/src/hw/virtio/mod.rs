@@ -20,6 +20,8 @@ pub mod pci;
 mod queue;
 #[cfg(feature = "falcon")]
 pub mod softnpu;
+#[cfg(feature = "falcon")]
+mod softnpu_link;
 #[cfg(target_os = "linux")]
 pub mod vhost_net;
 pub mod viona;

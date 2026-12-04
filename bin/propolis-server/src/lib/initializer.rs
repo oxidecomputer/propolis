@@ -1195,7 +1195,8 @@ impl MachineInitializer<'_> {
             ports.len() as u16,
             pipeline.clone(),
             self.log.clone(),
-        );
+        )
+        .context("failed to set up the softnpu p4 program loader")?;
         let vio9p =
             virtio::p9fs::PciVirtio9pfs::new(0x40, Arc::new(p9_handler));
         self.devices
