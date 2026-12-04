@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs::{metadata, File, OpenOptions};
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Result, Seek, SeekFrom};
 use std::num::NonZeroUsize;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
@@ -195,7 +195,12 @@ impl FileBackend {
         }?;
 
         let fp = OpenOptions::new().read(true).write(!read_only).open(p)?;
-        let len = fp.metadata().unwrap().len();
+        // On Linux, the metadata of a block device reports a length of zero.
+        // Seeking to the end returns the device's size.
+        let len = match fp.metadata().unwrap().len() {
+            0 => (&fp).seek(SeekFrom::End(0))?,
+            len => len,
+        };
         let disk_info = dkioc::disk_info(&fp);
 
         // Do not use the device-queried block size for now. Guests get upset if
