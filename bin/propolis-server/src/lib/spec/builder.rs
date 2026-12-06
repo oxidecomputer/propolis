@@ -24,7 +24,7 @@ use crate::spec::SerialPortDevice;
 
 use super::{
     Board, BootOrderEntry, BootSettings, Disk, Nic, QemuPvpanic, SerialPort,
-    VirtioSocket,
+    VirtioSocket, VmTopology,
 };
 
 #[cfg(feature = "failure-injection")]
@@ -69,6 +69,9 @@ pub(crate) enum SpecBuilderError {
 
     #[error("failed to read default CPUID settings from the host")]
     DefaultCpuidReadFailed(#[from] cpuid_utils::host::GetHostCpuidError),
+
+    #[error(transparent)]
+    InvalidCpuTopology(#[from] super::TopologyError),
 }
 
 /// A builder onto which devices and other components are added as an
@@ -83,7 +86,7 @@ pub(crate) enum SpecBuilderError {
 /// closer-to-internal definitions that `SpecBuilder` accepts. In theory,
 /// hopefully, this means `SpecBuilder` itself changes rarely and can be more
 /// readily audited for semantic drift.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct SpecBuilder {
     spec: super::Spec,
     pci_paths: BTreeSet<PciPath>,
@@ -92,9 +95,22 @@ pub(crate) struct SpecBuilder {
 }
 
 impl SpecBuilder {
+    /// Creates a builder for a spec with the supplied board and CPUID values
+    /// and no other components.
+    fn new(board: Board, cpuid: cpuid_utils::CpuidSet) -> Self {
+        Self {
+            spec: super::Spec::new(board, cpuid),
+            pci_paths: BTreeSet::new(),
+            serial_ports: HashSet::new(),
+            component_names: BTreeSet::new(),
+        }
+    }
+
     pub(super) fn with_instance_spec_board(
         board: InstanceSpecBoard,
     ) -> Result<Self, SpecBuilderError> {
+        let topology = VmTopology::new(board.cpus, board.cpu_topology)?;
+
         let cpuid = match board.cpuid {
             Some(cpuid) => cpuid_utils::CpuidSet::from_map(
                 cpuid.entries.try_into()?,
@@ -105,21 +121,17 @@ impl SpecBuilder {
             )?,
         };
 
-        Ok(Self {
-            spec: super::Spec {
-                board: Board {
-                    cpus: board.cpus,
-                    memory_mb: board.memory_mb,
-                    chipset: board.chipset,
-                    guest_hv_interface: board.guest_hv_interface,
-                    cpu_topology: board.cpu_topology,
-                    acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
-                },
-                cpuid,
-                ..Default::default()
+        Ok(Self::new(
+            Board {
+                cpus: board.cpus,
+                memory_mb: board.memory_mb,
+                chipset: board.chipset,
+                guest_hv_interface: board.guest_hv_interface,
+                topology,
+                acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
             },
-            ..Default::default()
-        })
+            cpuid,
+        ))
     }
 
     /// Sets the spec's boot order to the list of disk devices specified in
@@ -423,13 +435,11 @@ mod test {
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
             guest_hv_interface: GuestHypervisorInterface::Bhyve,
             acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
-            cpu_topology: CpuTopology::single_socket_smt(),
+            topology: VmTopology::new(4, CpuTopology::single_socket_smt())
+                .unwrap(),
         };
 
-        SpecBuilder {
-            spec: crate::spec::Spec { board, ..Default::default() },
-            ..Default::default()
-        }
+        SpecBuilder::new(board, cpuid_utils::CpuidSet::default())
     }
 
     #[test]

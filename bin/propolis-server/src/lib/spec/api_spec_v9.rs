@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use propolis_api_types::instance_spec::SpecKey;
 use propolis_api_types_versions::{v6, v7, v9};
 
-use super::{builder::SpecBuilder, ApiSpecError, Spec};
+use super::{builder::SpecBuilder, ApiSpecError, Spec, VmTopology};
 use crate::migrate::MigrateError;
 use crate::spec::{api_spec_latest, api_spec_v6};
 
@@ -31,13 +31,18 @@ impl From<Spec> for v9::instance_spec::InstanceSpec {
             //
             // It doesn't seem like `From<Spec> for v*::InstanceSpec` can
             // robustly build on the previous conversions like this, after all..
-            let cpus = std::mem::replace(&mut spec.board.cpus, 2);
-            let older_topo =
+            const V1_PLACEHOLDER_CPUS: u16 = 2;
+            let placeholder_topo = VmTopology::new(
+                V1_PLACEHOLDER_CPUS,
                 v9::instance_spec::CpuTopology::legacy_single_thread_sockets(
-                    spec.board.cpus,
-                );
+                    V1_PLACEHOLDER_CPUS,
+                ),
+            )
+            .expect("the legacy topology is valid for any vCPU count");
+            let cpus =
+                std::mem::replace(&mut spec.board.cpus, V1_PLACEHOLDER_CPUS);
             let topo =
-                std::mem::replace(&mut spec.board.cpu_topology, older_topo);
+                std::mem::replace(&mut spec.board.topology, placeholder_topo);
             let v6_spec: v6::instance_spec::InstanceSpec =
                 spec.try_into().unwrap_or_else(|e| {
                     unreachable!(
@@ -52,7 +57,7 @@ impl From<Spec> for v9::instance_spec::InstanceSpec {
 
         let mut spec: v9::instance_spec::InstanceSpec = v6_spec.into();
         spec.board.cpus = cpus;
-        spec.board.cpu_topology = topo;
+        spec.board.cpu_topology = topo.as_spec();
 
         spec
     }

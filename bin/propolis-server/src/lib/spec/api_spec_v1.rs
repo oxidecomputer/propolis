@@ -19,7 +19,7 @@ use propolis_api_types_versions::{v1, v2, v3, v6};
 use propolis_api_types::instance_spec::components::devices::SoftNpuPort as SoftNpuPortSpec;
 
 use super::{
-    builder::SpecBuilder, AcpiVariant, Board, CpuTopology, LegacyApiSpecError,
+    builder::SpecBuilder, AcpiVariant, Board, LegacyApiSpecError,
     SerialPortDevice, Spec, StorageBackend, StorageDevice,
 };
 use crate::migrate::MigrateError;
@@ -138,7 +138,7 @@ impl TryFrom<Spec> for v1::instance_spec::InstanceSpec {
             memory_mb,
             chipset,
             guest_hv_interface,
-            cpu_topology,
+            topology,
             acpi_variant,
         } = board;
 
@@ -156,7 +156,7 @@ impl TryFrom<Spec> for v1::instance_spec::InstanceSpec {
             ));
         }
 
-        if cpu_topology != CpuTopology::legacy_single_thread_sockets(cpus) {
+        if !topology.is_legacy() {
             return Err(LegacyApiSpecError::IncompatibleComponent(
                 "v1 Board cannot express CPU topologies \
                  other than single-thread sockets"

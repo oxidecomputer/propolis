@@ -4,7 +4,7 @@
 
 use std::convert::TryInto;
 use std::fs::File;
-use std::num::{NonZeroU16, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::os::unix::fs::FileTypeExt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1365,14 +1365,6 @@ impl MachineInitializer<'_> {
             .and_then(|vals| propolis::cpuid::parse_brand_string(vals).ok())
             .unwrap_or_default();
 
-        let num_cpus: u8 = self.spec.board.cpus.try_into().map_err(|_| {
-            MachineInitError::UnsupportedCpuConfig(
-                "more CPUs than expressible in Type 4 SMBIOS v2.7 tables",
-            )
-        })?;
-
-        let has_smt = self.spec.board.cpu_topology.has_smt;
-        let thread_count = num_cpus;
         // Note that propolis-server checks more than just has_smt, unlike
         // propolis-standalone.  Before CPU topologies were configurable, Type 4
         // tables happened to omit HARDWARE_THREAD, even if `has_smt` was set.
@@ -1381,22 +1373,21 @@ impl MachineInitializer<'_> {
         // initial topology also happened to be single (non-SMT) threads
         // per-socket. Conversely, this was wrong on Intel, where the guest
         // topology was one socket with SMT, but these details were not
-        // reflected in the SMBIOS Type 4 table.
+        // reflected in the SMBIOS Type 4 table.  See `VmTopology::new()` for
+        // more details.
         //
         // At some point we will likely alter the meaning of has_smt in specs so
-        // that this bool can be taken as-is (see Propolis#1265 at the least)
-        let non_legacy_smt =
-            has_smt && !self.spec.board.has_legacy_cpu_topology();
-        let core_count = if non_legacy_smt {
-            if !num_cpus.is_multiple_of(2) {
-                return Err(MachineInitError::UnsupportedCpuConfig(
-                    "SMT requires an even number of vCPUs",
-                ));
-            }
-            num_cpus / 2
-        } else {
-            num_cpus
+        // that it can be taken as-is (see Propolis#1265 at the least)
+        let topo = self.spec.board.topology;
+        let type4_count = |count: u16| -> Result<u8, MachineInitError> {
+            count.try_into().map_err(|_| {
+                MachineInitError::UnsupportedCpuConfig(
+                    "more CPUs than expressible in Type 4 SMBIOS v2.7 tables",
+                )
+            })
         };
+        let core_count = type4_count(topo.smbios_core_count())?;
+        let thread_count = type4_count(topo.smbios_thread_count())?;
 
         let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
@@ -1415,7 +1406,7 @@ impl MachineInitializer<'_> {
             ..Default::default()
         };
 
-        if non_legacy_smt {
+        if topo.smbios_hardware_thread() {
             smb_type4.proc_characteristics |=
                 type4::Characteristics::HARDWARE_THREAD;
         }
@@ -1670,7 +1661,7 @@ impl MachineInitializer<'_> {
         let mut topo_actions = TopoActions::new();
 
         let TopoLeaves { std_1, std_4, std_b, std_1f, ext_8, ext_1d, ext_1e } =
-            self.spec.board.cpu_topology.topo_leaves;
+            self.spec.board.topology.cpuid_topo_leaves();
 
         topo_actions.update(std_1, TopoKind::Std1);
         topo_actions.update(std_4, TopoKind::Std4);
@@ -1688,16 +1679,7 @@ impl MachineInitializer<'_> {
     pub async fn initialize_cpus(&mut self) -> Result<(), MachineInitError> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
-        let cpus = self.spec.board.cpus;
-        let sockets = self.spec.board.cpu_topology.sockets;
-        if !cpus.is_multiple_of(sockets) {
-            return Err(MachineInitError::UnsupportedCpuConfig(
-                "vCPUs do not evenly divide into sockets",
-            ));
-        }
-        // Note that if `self.spec.board.has_legacy_cpu_topology()`, the
-        // computed cpus_per_socket is effectively ignored.
-        let cpus_per_socket = cpus / sockets;
+        let topo = self.spec.board.topology;
 
         let topo_actions = self.topo_cpuid_actions()?;
         info!(self.log, "computed cpu topo actions {:?}", topo_actions);
@@ -1713,10 +1695,10 @@ impl MachineInitializer<'_> {
                     requests to set hypervisor leaves",
             );
 
-            let has_smt = self.spec.board.cpu_topology.has_smt;
+            let has_smt = topo.cpuid_has_smt();
 
             let specialized = propolis::cpuid::Specializer::new(
-                NonZeroU16::new(cpus_per_socket).unwrap(),
+                topo.cpuid_vcpus_per_package(),
             )
             .with_cpu_topo(has_smt, topo_actions.leaves_to_set.iter().copied())
             .with_vcpuid(vcpu.id)
