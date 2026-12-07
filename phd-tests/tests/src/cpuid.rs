@@ -606,7 +606,7 @@ async fn guest_cpu_single_socket_smt(ctx: &TestCtx) {
     check_cache_topo(&guest_topo, expected_l1_caches, &expected_l3_share).await;
 }
 
-const CPUID_LINUX_UTIL: &'static [u8] =
+const CPUID_LINUX_UTIL: &[u8] =
     include_bytes!("../testdata/tools/cpuid.linux.bin");
 
 async fn install_cpuid_util(vm: &TestVm) -> Result<(), anyhow::Error> {
@@ -625,7 +625,7 @@ async fn install_cpuid_util(vm: &TestVm) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-const MILAN_RFD314: &'static [CpuidEntry] = &[
+const MILAN_RFD314: &[CpuidEntry] = &[
     cpuid_leaf!(0x0, 0x00000010, 0x68747541, 0x444D4163, 0x69746E65),
     cpuid_leaf!(0x1, 0x00A00F11, 0x00000800, 0xF6D83203, 0x078BFBFF),
     cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
@@ -663,7 +663,7 @@ const MILAN_RFD314: &'static [CpuidEntry] = &[
     cpuid_leaf!(0x80000021, 0x00000045, 0x00000000, 0x00000000, 0x00000000),
 ];
 
-const TURIN_V2: &'static [CpuidEntry] = &[
+const TURIN_V2: &[CpuidEntry] = &[
     cpuid_leaf!(0x0, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
     cpuid_leaf!(0x1, 0x00B00F21, 0x00000800, 0xF6D83203, 0x078BFBFF),
     cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
