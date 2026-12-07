@@ -663,6 +663,100 @@ const MILAN_RFD314: &'static [CpuidEntry] = &[
     cpuid_leaf!(0x80000021, 0x00000045, 0x00000000, 0x00000000, 0x00000000),
 ];
 
+async fn cpuid_query(
+    vm: &TestVm,
+    caller_cpu: u32,
+    leaf: u32,
+    subleaf: Option<u32>,
+) -> Result<CpuidEntry, anyhow::Error> {
+    let command = if let Some(subleaf) = subleaf {
+        format!(
+            "/tmp/cpuid.linux.bin 0x{:08x} 0x{:08x} 0x{:08x}",
+            caller_cpu, leaf, subleaf,
+        )
+    } else {
+        format!("/tmp/cpuid.linux.bin 0x{:08x} 0x{:08x}", caller_cpu, leaf,)
+    };
+    let res = vm.run_shell_command(&command).await?;
+    let lines = res.split("\n").collect::<Vec<_>>();
+    let header = if let Some(subleaf) = subleaf {
+        format!("cpuid(0x{leaf:08x}.0x{subleaf:08x})")
+    } else {
+        format!("cpuid(0x{leaf:08x})")
+    };
+    assert_eq!(lines[0], header);
+    let eax = lines[1].strip_prefix("eax=0x").expect("reg 1 is eax").trim();
+    let ebx = lines[2].strip_prefix("ebx=0x").expect("reg 2 is ebx").trim();
+    let ecx = lines[3].strip_prefix("ecx=0x").expect("reg 3 is ecx").trim();
+    let edx = lines[4].strip_prefix("edx=0x").expect("reg 4 is edx").trim();
+
+    Ok(CpuidEntry {
+        leaf,
+        subleaf,
+        eax: u32::from_str_radix(eax, 16).unwrap(),
+        ebx: u32::from_str_radix(ebx, 16).unwrap(),
+        ecx: u32::from_str_radix(ecx, 16).unwrap(),
+        edx: u32::from_str_radix(edx, 16).unwrap(),
+    })
+}
+
+fn assert_cpuid_entries_eq(actual: &CpuidEntry, expected: &CpuidEntry) {
+    if actual == expected {
+        return;
+    }
+
+    fn ident_for(entry: &CpuidEntry) -> String {
+        if let Some(subleaf) = entry.subleaf {
+            format!("0x{:x}.0x{:x}", entry.leaf, subleaf)
+        } else {
+            format!("0x{:x}", entry.leaf)
+        }
+    }
+
+    if actual.leaf != expected.leaf || actual.subleaf != expected.subleaf {
+        panic!(
+            "compared different leaves? \
+            got leaf {}, expected {}",
+            ident_for(actual),
+            ident_for(expected),
+        );
+    }
+
+    fn format_reg_diff(message: &mut String, actual: u32, expected: u32) {
+        let diff = actual ^ expected;
+        let mut diffstr = String::new();
+        for i in 0..8 {
+            let digit = 7 - i;
+            let diff_char =
+                if (diff >> (digit * 4)) & 0xf != 0 { '^' } else { ' ' };
+            diffstr.push(diff_char);
+        }
+        message.push_str(&format!("    got      : 0x{:08x}\n", actual));
+        message.push_str(&format!("    expected : 0x{:08x}\n", expected));
+        message.push_str(&format!("    diff at  :   {}\n", diffstr));
+    }
+
+    fn format_reg(message: &mut String, reg: &str, actual: u32, expected: u32) {
+        if actual != expected {
+            message.push_str(&format!("  {reg}:\n"));
+            format_reg_diff(message, actual, expected);
+        } else {
+            message.push_str(&format!("  {reg} matches.\n"))
+        }
+    }
+
+    let mut message = String::new();
+    message.push_str(&format!(
+        "CPUID entries for leaf {} differ\n",
+        ident_for(actual)
+    ));
+    format_reg(&mut message, "EAX", actual.eax, expected.eax);
+    format_reg(&mut message, "EBX", actual.ebx, expected.ebx);
+    format_reg(&mut message, "ECX", actual.ecx, expected.ecx);
+    format_reg(&mut message, "EDX", actual.edx, expected.edx);
+    panic!("{}", message);
+}
+
 #[phd_testcase]
 async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
     // AmdMilanV1, above, instantiated for a 32-vcpu VM. this also is taken from
@@ -735,105 +829,6 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
         cpuid_leaf!(0x8000001F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x80000021, 0x00000045, 0x00000000, 0x00000000, 0x00000000),
     ];
-
-    async fn cpuid_query(
-        vm: &TestVm,
-        caller_cpu: u32,
-        leaf: u32,
-        subleaf: Option<u32>,
-    ) -> Result<CpuidEntry, anyhow::Error> {
-        let command = if let Some(subleaf) = subleaf {
-            format!(
-                "/tmp/cpuid.linux.bin 0x{:08x} 0x{:08x} 0x{:08x}",
-                caller_cpu, leaf, subleaf,
-            )
-        } else {
-            format!("/tmp/cpuid.linux.bin 0x{:08x} 0x{:08x}", caller_cpu, leaf,)
-        };
-        let res = vm.run_shell_command(&command).await?;
-        let lines = res.split("\n").collect::<Vec<_>>();
-        let header = if let Some(subleaf) = subleaf {
-            format!("cpuid(0x{leaf:08x}.0x{subleaf:08x})")
-        } else {
-            format!("cpuid(0x{leaf:08x})")
-        };
-        assert_eq!(lines[0], header);
-        let eax = lines[1].strip_prefix("eax=0x").expect("reg 1 is eax").trim();
-        let ebx = lines[2].strip_prefix("ebx=0x").expect("reg 2 is ebx").trim();
-        let ecx = lines[3].strip_prefix("ecx=0x").expect("reg 3 is ecx").trim();
-        let edx = lines[4].strip_prefix("edx=0x").expect("reg 4 is edx").trim();
-
-        Ok(CpuidEntry {
-            leaf,
-            subleaf,
-            eax: u32::from_str_radix(eax, 16).unwrap(),
-            ebx: u32::from_str_radix(ebx, 16).unwrap(),
-            ecx: u32::from_str_radix(ecx, 16).unwrap(),
-            edx: u32::from_str_radix(edx, 16).unwrap(),
-        })
-    }
-
-    fn assert_cpuid_entries_eq(actual: &CpuidEntry, expected: &CpuidEntry) {
-        if actual == expected {
-            return;
-        }
-
-        fn ident_for(entry: &CpuidEntry) -> String {
-            if let Some(subleaf) = entry.subleaf {
-                format!("0x{:x}.0x{:x}", entry.leaf, subleaf)
-            } else {
-                format!("0x{:x}", entry.leaf)
-            }
-        }
-
-        if actual.leaf != expected.leaf || actual.subleaf != expected.subleaf {
-            panic!(
-                "compared different leaves? \
-                got leaf {}, expected {}",
-                ident_for(actual),
-                ident_for(expected),
-            );
-        }
-
-        fn format_reg_diff(message: &mut String, actual: u32, expected: u32) {
-            let diff = actual ^ expected;
-            let mut diffstr = String::new();
-            for i in 0..8 {
-                let digit = 7 - i;
-                let diff_char =
-                    if (diff >> (digit * 4)) & 0xf != 0 { '^' } else { ' ' };
-                diffstr.push(diff_char);
-            }
-            message.push_str(&format!("    got      : 0x{:08x}\n", actual));
-            message.push_str(&format!("    expected : 0x{:08x}\n", expected));
-            message.push_str(&format!("    diff at  :   {}\n", diffstr));
-        }
-
-        fn format_reg(
-            message: &mut String,
-            reg: &str,
-            actual: u32,
-            expected: u32,
-        ) {
-            if actual != expected {
-                message.push_str(&format!("  {reg}:\n"));
-                format_reg_diff(message, actual, expected);
-            } else {
-                message.push_str(&format!("  {reg} matches.\n"))
-            }
-        }
-
-        let mut message = String::new();
-        message.push_str(&format!(
-            "CPUID entries for leaf {} differ\n",
-            ident_for(actual)
-        ));
-        format_reg(&mut message, "EAX", actual.eax, expected.eax);
-        format_reg(&mut message, "EBX", actual.ebx, expected.ebx);
-        format_reg(&mut message, "ECX", actual.ecx, expected.ecx);
-        format_reg(&mut message, "EDX", actual.edx, expected.edx);
-        panic!("{}", message);
-    }
 
     // Omicron cpu_platform.rs describes the CPU count and ID choice below:
     // > The representative CPUID dump happened to come from processor 1 on a
