@@ -619,10 +619,8 @@ async fn install_cpuid_util(vm: &TestVm) -> Result<(), anyhow::Error> {
     }
     // xxd as included in BusyBox (and so, Alpine) only supports `xxd file`, no
     // output file argument.
-    vm.run_shell_command(
-        "xxd -rp /tmp/cpuid.linux.hex > /tmp/cpuid.linux.bin",
-    )
-    .await?;
+    vm.run_shell_command("xxd -rp /tmp/cpuid.linux.hex > /tmp/cpuid.linux.bin")
+        .await?;
     vm.run_shell_command("chmod +x /tmp/cpuid.linux.bin").await?;
     Ok(())
 }
@@ -757,16 +755,10 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
         let command = if let Some(subleaf) = subleaf {
             format!(
                 "/tmp/cpuid.linux.bin 0x{:08x} 0x{:08x} 0x{:08x}",
-                caller_cpu,
-                leaf,
-                subleaf,
+                caller_cpu, leaf, subleaf,
             )
         } else {
-            format!(
-                "/tmp/cpuid.linux.bin 0x{:08x} 0x{:08x}",
-                caller_cpu,
-                leaf,
-            )
+            format!("/tmp/cpuid.linux.bin 0x{:08x} 0x{:08x}", caller_cpu, leaf,)
         };
         let res = vm.run_shell_command(&command).await?;
         let lines = res.split("\n").collect::<Vec<_>>();
@@ -818,11 +810,8 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
             let mut diffstr = String::new();
             for i in 0..8 {
                 let digit = 7 - i;
-                let diff_char = if (diff >> (digit * 4)) & 0xf != 0 {
-                    '^'
-                } else {
-                    ' '
-                };
+                let diff_char =
+                    if (diff >> (digit * 4)) & 0xf != 0 { '^' } else { ' ' };
                 diffstr.push(diff_char);
             }
             message.push_str(&format!("    got      : 0x{:08x}\n", actual));
@@ -830,7 +819,12 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
             message.push_str(&format!("    diff at  :   {}\n", diffstr));
         }
 
-        fn format_reg(message: &mut String, reg: &str, actual: u32, expected: u32) {
+        fn format_reg(
+            message: &mut String,
+            reg: &str,
+            actual: u32,
+            expected: u32,
+        ) {
             if actual != expected {
                 message.push_str(&format!("  {reg}:\n"));
                 format_reg_diff(message, actual, expected);
@@ -840,7 +834,10 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
         }
 
         let mut message = String::new();
-        message.push_str(&format!("CPUID entries for leaf {} differ\n", ident_for(actual)));
+        message.push_str(&format!(
+            "CPUID entries for leaf {} differ\n",
+            ident_for(actual)
+        ));
         format_reg(&mut message, "EAX", actual.eax, expected.eax);
         format_reg(&mut message, "EBX", actual.ebx, expected.ebx);
         format_reg(&mut message, "ECX", actual.ecx, expected.ecx);
