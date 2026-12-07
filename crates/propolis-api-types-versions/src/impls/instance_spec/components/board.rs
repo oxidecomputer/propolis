@@ -15,10 +15,10 @@ impl CpuTopology {
     /// exclusively to support VMs on the "initial" virtual platform, in
     /// contrast to the "generic" virtual platform with a more normal
     /// 2-threads-per-core single-socket topology.
-    pub fn legacy_single_thread_sockets(sockets: u16) -> Self {
+    pub fn legacy_single_thread_sockets(cpus: u16) -> Self {
         Self {
             has_smt: true,
-            sockets,
+            sockets: cpus,
             // The initial CPU topology as presented was even funkier than
             // simply "vCPU-many single-thread sockets"; leaf 1
             // LogicalProcessorCount would be the number of vCPUs, pass a
@@ -26,11 +26,15 @@ impl CpuTopology {
             // information was zeroed, describing subleaves under Bh and leaf
             // 8000_001Eh.
             //
+            // Worse, L3 caches were described as shared across all vCPUs, while
+            // each vCPU appeared to be in a distinct package.
+            //
             // Intel-only CPUID leaf 4h would be specialized when this initial
             // CPU topology was the default - it is only included here for
             // completeness in describing the "before explicit virtual
             // platforms" state of a propolis-server VM. The value of `std_4`
             // has no bearing on the behavior of an Oxide rack's VMs.
+            max_sharing_l3: cpus,
             topo_leaves: TopoLeaves {
                 std_1: TopoAction::Specialize,
                 std_4: TopoAction::Specialize,
@@ -47,6 +51,7 @@ impl CpuTopology {
         Self {
             has_smt: true,
             sockets: 1,
+            max_sharing_l3: 8,
             topo_leaves: TopoLeaves {
                 std_1: TopoAction::Specialize,
                 std_4: TopoAction::Specialize,

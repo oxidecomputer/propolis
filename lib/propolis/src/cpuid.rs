@@ -54,6 +54,7 @@ pub struct Specializer {
     num_vcpu: NonZeroU16,
     vcpuid: Option<i32>,
     has_smt: bool,
+    max_sharing_l3: NonZeroU16,
     cpu_topo_populate: BTreeSet<TopoKind>,
     cpu_topo_clear: BTreeSet<TopoKind>,
 }
@@ -63,6 +64,7 @@ impl Specializer {
             num_vcpu: count,
             vcpuid: None,
             has_smt: false,
+            max_sharing_l3: count,
             cpu_topo_populate: BTreeSet::new(),
             cpu_topo_clear: BTreeSet::new(),
         }
@@ -89,6 +91,15 @@ impl Specializer {
         }
 
         Self { has_smt, cpu_topo_populate, ..self }
+    }
+
+    /// Specify cache topology to be used for the specialized [CpuidSet]
+    ///
+    /// Without an explicit cache topology to be specialized for, the resulting
+    /// CPUID leaves will indicate L1/L2 caches shared according to SMT and an
+    /// L3 cache shared across all vCPUs.
+    pub fn with_cache_topo(self, max_sharing_l3: NonZeroU16) -> Self {
+        Self { max_sharing_l3, ..self }
     }
 
     /// Specify CPU topology types to clear from the specialized [CpuidSet]
@@ -539,18 +550,7 @@ impl Specializer {
                             // CacheLevel = Level 1 or Level 2
                             0b001 | 0b010 => 1,
                             // CacheLevel = Level 3
-                            0b011 => {
-                                // This is fraught: Propolis and Nexus have an
-                                // implicit agreement that 8000_001D (and
-                                // 8000_0006) describe Zen 3 to Zen 5-like L3
-                                // caches: 8 cores sharing each L3, times SMT.
-                                // The cache-sharing relationship between
-                                // processors is not well-described in any kind
-                                // of VM configuration, for the time being, but
-                                // this happens to be a common factor across all
-                                // of Milan and Turin.
-                                8
-                            }
+                            0b011 => u32::from(self.max_sharing_l3.get()),
                             other => {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {

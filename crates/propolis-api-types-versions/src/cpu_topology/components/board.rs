@@ -56,6 +56,7 @@ pub struct TopoLeaves {
 pub struct CpuTopology {
     pub has_smt: bool,
     pub sockets: u16,
+    pub max_sharing_l3: u16,
     // One might imagine TopoLeaves on either `Cpuid` or here, with topology
     // information. I settled on Board->CpuTopology->TopoLeaves because
     // CpuTopology ultimately decides aspects like "how many sockets does the
