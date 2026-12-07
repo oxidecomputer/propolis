@@ -333,7 +333,7 @@ impl<'a> VmEnsureNotStarted<'a> {
         self.vm.vm_init_failed().await;
         let _ = self
             .ensure_response_tx
-            .send(Err(VmError::InitializationFailed(reason.to_string())));
+            .send(Err(VmError::InitializationFailed(format!("{reason:#}"))));
 
         reason
     }
