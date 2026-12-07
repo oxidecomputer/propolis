@@ -792,8 +792,6 @@ fn assert_cpuid_entries_eq(actual: &CpuidEntry, expected: &CpuidEntry) {
 
 #[phd_testcase]
 async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
-    // AmdMilanV1, above, instantiated for a 32-vcpu VM. this also is taken from
-    // the perspective of CPU 1.
     const MILAN_V1_INSTANTIATED: &[CpuidEntry] = &[
         cpuid_leaf!(0x00000000, 0x00000010, 0x68747541, 0x444D4163, 0x69746E65),
         cpuid_leaf!(0x00000001, 0x00A00F11, 0x01200800, 0xFED83203, 0x178BFBFF),
@@ -877,6 +875,7 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
     install_cpuid_util(&vm).await?;
 
     for entry in MILAN_V1_INSTANTIATED.iter() {
+        // The snapshot above is taken from the perspective of vCPU 1.
         let guest_leaf = cpuid_query(&vm, 1, entry.leaf, entry.subleaf).await?;
         assert_cpuid_entries_eq(&guest_leaf, entry);
         assert_eq!(&guest_leaf, entry);
@@ -885,8 +884,6 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
 
 #[phd_testcase]
 async fn turin_v2_cpu_speclization(ctx: &TestCtx) {
-    // AmdMilanV1, above, instantiated for a 32-vcpu VM. this also is taken from
-    // the perspective of CPU 1.
     const TURIN_V2_INSTANTIATED: &[CpuidEntry] = &[
         cpuid_leaf!(0x00000000, 0x0000000d, 0x68747541, 0x444d4163, 0x69746e65),
         cpuid_leaf!(0x00000001, 0x00b00f21, 0x01040800, 0xfed83203, 0x178bfbff),
@@ -975,6 +972,7 @@ async fn turin_v2_cpu_speclization(ctx: &TestCtx) {
     install_cpuid_util(&vm).await?;
 
     for entry in TURIN_V2_INSTANTIATED.iter() {
+        // The snapshot above is taken from the perspective of vCPU 1.
         let guest_leaf = cpuid_query(&vm, 1, entry.leaf, entry.subleaf).await?;
         assert_cpuid_entries_eq(&guest_leaf, entry);
         assert_eq!(&guest_leaf, entry);
