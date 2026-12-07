@@ -343,9 +343,12 @@ mod dkioc {
                 // Continue on to attempt DKIOC lookups on raw disk devices
             }
             Ok(ft) if ft.file_type().is_file() => {
-                // Assume fcntl(F_FREESP) support for files
+                // Assume that files support fcntl(F_FREESP). Only illumos has
+                // that command, and on other hosts the file backend offers no
+                // discard.
                 return DiskInfo {
-                    discard_mech: Some(DiscardMech::FnctlFreesp),
+                    discard_mech: cfg!(target_os = "illumos")
+                        .then_some(DiscardMech::FnctlFreesp),
                     ..Default::default()
                 };
             }
