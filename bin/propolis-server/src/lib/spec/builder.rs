@@ -72,6 +72,9 @@ pub(crate) enum SpecBuilderError {
 
     #[error(transparent)]
     InvalidCpuTopology(#[from] super::TopologyError),
+
+    #[error("can't specialize CPUID for this CPU topology")]
+    CpuidSpecializationFailed(#[from] propolis::cpuid::SpecializeError),
 }
 
 /// A builder onto which devices and other components are added as an
@@ -120,6 +123,11 @@ impl SpecBuilder {
                 cpuid_utils::host::CpuidSource::BhyveDefault,
             )?,
         };
+
+        // Now that we have which CPUID leaves are available, we can do a
+        // dry run specialization pass for vCPU 0. This lets us catch any
+        // specializations early instead of later at VM initialization.
+        let _ = topology.specialize_cpuid(0, cpuid.clone())?;
 
         Ok(Self::new(
             Board {
@@ -419,9 +427,13 @@ impl SpecBuilder {
 mod test {
     use propolis_api_types::instance_spec::components::{
         backends::{BlobStorageBackend, VirtioNetworkBackend},
-        board::{Chipset, CpuTopology, GuestHypervisorInterface, I440Fx},
+        board::{
+            Chipset, CpuTopology, Cpuid, CpuidEntry, GuestHypervisorInterface,
+            I440Fx, TopoAction,
+        },
         devices::{VirtioDisk, VirtioNic},
     };
+    use propolis_api_types::instance_spec::CpuidVendor;
     use uuid::Uuid;
 
     use crate::spec::{StorageBackend, StorageDevice};
@@ -547,5 +559,64 @@ mod test {
                 }
             )
             .is_err());
+    }
+
+    fn board_with(
+        cpus: u16,
+        cpu_topology: CpuTopology,
+        entries: Vec<CpuidEntry>,
+    ) -> InstanceSpecBoard {
+        InstanceSpecBoard {
+            cpus,
+            memory_mb: 512,
+            chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
+            guest_hv_interface: GuestHypervisorInterface::Bhyve,
+            // Providing CPUID entries also keeps this from querying bhyve for
+            // defaults, so these tests can run without a VMM.
+            cpuid: Some(Cpuid { entries, vendor: CpuidVendor::Amd }),
+            cpu_topology,
+        }
+    }
+
+    fn specialization_failed(res: Result<SpecBuilder, SpecBuilderError>) {
+        match res {
+            Err(SpecBuilderError::CpuidSpecializationFailed(_)) => {}
+            Err(e) => panic!("expected CPUID specialization failure, got {e}"),
+            Ok(_) => panic!("expected CPUID specialization failure, got Ok"),
+        }
+    }
+
+    #[test]
+    fn std_1_clear_rejected() {
+        let mut topo = CpuTopology::single_socket_smt();
+        topo.topo_leaves.std_1 = TopoAction::Clear;
+        specialization_failed(SpecBuilder::with_instance_spec_board(
+            board_with(4, topo, vec![]),
+        ));
+    }
+
+    #[test]
+    fn non_smt_leaf_b_rejected() {
+        // Specializing leaf B without SMT isn't supported, but only matters if
+        // the CPUID set actually has a leaf B to specialize.
+        let topo =
+            CpuTopology { has_smt: false, ..CpuTopology::single_socket_smt() };
+        SpecBuilder::with_instance_spec_board(board_with(4, topo, vec![]))
+            .expect("no leaf B to specialize");
+
+        let leaf_b = [0, 1]
+            .into_iter()
+            .map(|subleaf| CpuidEntry {
+                leaf: 0xb,
+                subleaf: Some(subleaf),
+                eax: 0,
+                ebx: 0,
+                ecx: 0,
+                edx: 0,
+            })
+            .collect();
+        specialization_failed(SpecBuilder::with_instance_spec_board(
+            board_with(4, topo, leaf_b),
+        ));
     }
 }

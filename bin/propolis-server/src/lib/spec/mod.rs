@@ -41,7 +41,10 @@ use propolis_api_types::instance_spec::{
             BlobStorageBackend, CrucibleStorageBackend, FileStorageBackend,
             VirtioNetworkBackend,
         },
-        board::{Chipset, CpuTopology, GuestHypervisorInterface, TopoLeaves},
+        board::{
+            Chipset, CpuTopology, GuestHypervisorInterface, TopoAction,
+            TopoLeaves,
+        },
         devices::{
             NvmeDisk, PciPciBridge, QemuPvpanic as QemuPvpanicDesc,
             SerialPortNumber, VirtioDisk, VirtioNic,
@@ -59,6 +62,7 @@ use thiserror::Error;
 #[cfg(feature = "failure-injection")]
 use propolis_api_types::instance_spec::components::devices::MigrationFailureInjector;
 
+use propolis::cpuid::{SpecializeError, Specializer, TopoKind};
 use propolis::firmware::acpi::AcpiVariant;
 #[cfg(feature = "falcon")]
 use propolis_api_types::instance_spec::components::{
@@ -328,20 +332,51 @@ impl VmTopology {
         self.legacy
     }
 
-    /// Whether CPUID specialization should indicate SMT.
-    pub fn cpuid_has_smt(&self) -> bool {
-        self.spec.has_smt
-    }
+    /// Specializes the CPUID leaves in `set` for vCPU `vcpuid` according to
+    /// this topology.
+    pub fn specialize_cpuid(
+        &self,
+        vcpuid: i32,
+        set: CpuidSet,
+    ) -> Result<CpuidSet, SpecializeError> {
+        // This is trying to find a local minima of annoying.. taking a
+        // `HashSet<TopoKind>` (or two) in the API directly leaves me a bit
+        // concerned that a caller providing `[Std4, Std4, Ext8, Ext1E]` would
+        // not easily see the mistake.
+        //
+        // The hope is that taking explicit fields helps guard against some
+        // kinds of errors, at the cost of us having some glue to do here. But
+        // *this* code is unlikely to change on a whim whereas users of the
+        // propolis-server API may be more fleeting (such as hand-crafted json
+        // in ad-hoc use, propolis-cli, etc)
+        let TopoLeaves { std_1, std_4, std_b, std_1f, ext_8, ext_1d, ext_1e } =
+            self.spec.topo_leaves;
+        let mut leaves_to_set = Vec::new();
+        let mut leaves_to_clear = Vec::new();
+        for (action, leaf) in [
+            (std_1, TopoKind::Std1),
+            (std_4, TopoKind::Std4),
+            (std_b, TopoKind::StdB),
+            (std_1f, TopoKind::Std1F),
+            (ext_8, TopoKind::Ext8),
+            (ext_1d, TopoKind::Ext1D),
+            (ext_1e, TopoKind::Ext1E),
+        ] {
+            match action {
+                TopoAction::Ignore => {}
+                TopoAction::Clear => leaves_to_clear.push(leaf),
+                TopoAction::Specialize => {
+                    leaves_to_clear.push(leaf);
+                    leaves_to_set.push(leaf);
+                }
+            }
+        }
 
-    /// The actions to take for each CPUID leaf with topology information.
-    pub fn cpuid_topo_leaves(&self) -> TopoLeaves {
-        self.spec.topo_leaves
-    }
-
-    /// The number of vCPUs that specialized CPUID topology leaves describe as
-    /// one package.
-    pub fn cpuid_vcpus_per_package(&self) -> NonZeroU16 {
-        self.cpuid_vcpus_per_package
+        Specializer::new(self.cpuid_vcpus_per_package)
+            .with_cpu_topo(self.spec.has_smt, leaves_to_set.into_iter())
+            .with_vcpuid(vcpuid)
+            .clear_cpu_topo(leaves_to_clear.into_iter())
+            .execute(set)
     }
 
     /// The core count reported in the SMBIOS Type 4 (processor) table.
@@ -579,10 +614,8 @@ mod test {
     ) -> Result<(u16, u16, u16, bool), TopologyError> {
         let vm_topo = VmTopology::new(cpus, topo)?;
         assert_eq!(vm_topo.as_spec(), topo);
-        assert_eq!(vm_topo.cpuid_has_smt(), topo.has_smt);
-        assert_eq!(vm_topo.cpuid_topo_leaves(), topo.topo_leaves);
         Ok((
-            vm_topo.cpuid_vcpus_per_package().get(),
+            vm_topo.cpuid_vcpus_per_package.get(),
             vm_topo.smbios_core_count(),
             vm_topo.smbios_thread_count(),
             vm_topo.smbios_hardware_thread(),

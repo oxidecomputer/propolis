@@ -30,7 +30,6 @@ use propolis::attestation::server::AttestationSock;
 use propolis::block;
 use propolis::chardev::{self, BlockingSource, Source};
 use propolis::common::{DeviceMetadataMap, Lifecycle, GB, MB, PAGE_SIZE};
-use propolis::cpuid::TopoKind;
 use propolis::enlightenment::Enlightenment;
 use propolis::firmware::{acpi, smbios};
 use propolis::hw::bhyve::BhyveHpet;
@@ -51,8 +50,6 @@ use propolis::intr_pins;
 use propolis::vmm::{self, Builder, Machine};
 use propolis::vsock::GuestCid;
 use propolis_api_types::instance::InstanceProperties;
-use propolis_api_types::instance_spec::components::board::TopoAction;
-use propolis_api_types::instance_spec::components::board::TopoLeaves;
 use propolis_api_types::instance_spec::components::devices::SerialPortNumber;
 use propolis_api_types::instance_spec::{self, SpecKey};
 use propolis_types::{CpuidIdent, CpuidVendor};
@@ -145,30 +142,6 @@ fn get_spec_guest_ram_limits(spec: &Spec) -> (usize, usize) {
     let lowmem = memsize.min(3 * GB);
     let highmem = memsize.saturating_sub(3 * GB);
     (lowmem, highmem)
-}
-
-#[derive(Debug)]
-struct TopoActions {
-    leaves_to_clear: Vec<TopoKind>,
-    leaves_to_set: Vec<TopoKind>,
-}
-
-impl TopoActions {
-    fn new() -> Self {
-        Self { leaves_to_clear: Vec::new(), leaves_to_set: Vec::new() }
-    }
-    fn update(&mut self, action: TopoAction, leaf: TopoKind) {
-        match action {
-            TopoAction::Ignore => {}
-            TopoAction::Clear => {
-                self.leaves_to_clear.push(leaf);
-            }
-            TopoAction::Specialize => {
-                self.leaves_to_clear.push(leaf);
-                self.leaves_to_set.push(leaf);
-            }
-        }
-    }
 }
 
 pub fn build_instance(
@@ -1645,34 +1618,6 @@ impl MachineInitializer<'_> {
         Ok(ramfb)
     }
 
-    /// Specifics of the guest vCPU topology are dictated by the VM's virtual
-    /// platform, which may not include all supported topology leaves.
-    fn topo_cpuid_actions(&self) -> Result<TopoActions, MachineInitError> {
-        // This is trying to find a local minima of annoying.. taking a
-        // `HashSet<TopoKind>` (or two) in the API directly leaves me a bit
-        // concerned that a caller providing `[Std4, Std4, Ext8, Ext1E]` would
-        // not easily see the mistake.
-        //
-        // The hope is that taking explicit fields helps guard against some
-        // kinds of errors, at the cost of us having some glue to do here. But
-        // *this* code is unlikely to change on a whim whereas users of the
-        // propolis-server API may be more fleeting (such as hand-crafted json
-        // in ad-hoc use, propolis-cli, etc)
-        let mut topo_actions = TopoActions::new();
-
-        let TopoLeaves { std_1, std_4, std_b, std_1f, ext_8, ext_1d, ext_1e } =
-            self.spec.board.topology.cpuid_topo_leaves();
-
-        topo_actions.update(std_1, TopoKind::Std1);
-        topo_actions.update(std_4, TopoKind::Std4);
-        topo_actions.update(std_b, TopoKind::StdB);
-        topo_actions.update(std_1f, TopoKind::Std1F);
-        topo_actions.update(ext_8, TopoKind::Ext8);
-        topo_actions.update(ext_1d, TopoKind::Ext1D);
-        topo_actions.update(ext_1e, TopoKind::Ext1E);
-        Ok(topo_actions)
-    }
-
     /// Initialize virtual CPUs by first setting their capabilities, inserting
     /// them into the device map, and then, if a kstat sampler is provided,
     /// tracking their kstats.
@@ -1680,9 +1625,7 @@ impl MachineInitializer<'_> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
         let topo = self.spec.board.topology;
-
-        let topo_actions = self.topo_cpuid_actions()?;
-        info!(self.log, "computed cpu topo actions {:?}", topo_actions);
+        info!(self.log, "specializing CPUID for topology"; "topology" => ?topo);
 
         for vcpu in self.machine.vcpus.iter() {
             // Report that the guest is running on bhyve.
@@ -1695,18 +1638,10 @@ impl MachineInitializer<'_> {
                     requests to set hypervisor leaves",
             );
 
-            let has_smt = topo.cpuid_has_smt();
-
-            let specialized = propolis::cpuid::Specializer::new(
-                topo.cpuid_vcpus_per_package(),
-            )
-            .with_cpu_topo(has_smt, topo_actions.leaves_to_set.iter().copied())
-            .with_vcpuid(vcpu.id)
-            .clear_cpu_topo(topo_actions.leaves_to_clear.iter().copied())
-            .execute(set)
-            .map_err(|e| {
-                MachineInitError::CpuidSpecializationFailed(vcpu.id, e)
-            })?;
+            let specialized =
+                topo.specialize_cpuid(vcpu.id, set).map_err(|e| {
+                    MachineInitError::CpuidSpecializationFailed(vcpu.id, e)
+                })?;
 
             info!(self.log, "setting CPUID for vCPU";
                     "vcpu" => vcpu.id,
