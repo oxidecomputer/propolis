@@ -626,7 +626,7 @@ async fn install_cpuid_util(vm: &TestVm) -> Result<(), anyhow::Error> {
 }
 
 const MILAN_RFD314: &[CpuidEntry] = &[
-    cpuid_leaf!(0x0, 0x00000010, 0x68747541, 0x444D4163, 0x69746E65),
+    cpuid_leaf!(0x0, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
     cpuid_leaf!(0x1, 0x00A00F11, 0x00000800, 0xF6D83203, 0x078BFBFF),
     cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
     cpuid_leaf!(0x6, 0x00000004, 0x00000000, 0x00000000, 0x00000000),
@@ -793,7 +793,7 @@ fn assert_cpuid_entries_eq(actual: &CpuidEntry, expected: &CpuidEntry) {
 #[phd_testcase]
 async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
     const MILAN_V1_INSTANTIATED: &[CpuidEntry] = &[
-        cpuid_leaf!(0x00000000, 0x00000010, 0x68747541, 0x444D4163, 0x69746E65),
+        cpuid_leaf!(0x00000000, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
         cpuid_leaf!(0x00000001, 0x00A00F11, 0x01200800, 0xFED83203, 0x178BFBFF),
         cpuid_leaf!(0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x00000003, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
