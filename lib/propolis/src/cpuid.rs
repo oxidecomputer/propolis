@@ -410,8 +410,9 @@ impl Specializer {
                             }
                         } else {
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
-                            let shifted_vcpu =
-                                (self.max_vcpus_sharing_l3.get() - 1) << 14;
+                            let max_vcpus_sharing_l3 =
+                                u32::from(self.max_vcpus_sharing_l3.get());
+                            let shifted_vcpu = (max_vcpus_sharing_l3 - 1) << 14;
 
                             if shifted_vcpu & !LEAF4_EAX_VCPU_MASK != 0 {
                                 return Err(
