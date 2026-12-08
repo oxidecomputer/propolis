@@ -490,6 +490,26 @@ fn host_cpu_vendor() -> CpuVendor {
     }
 }
 
+fn host_cpu_extended_features() -> CpuidEntry {
+    cfg_if::cfg_if! {
+        if #[cfg(target_arch = "x86_64")] {
+            let result = core::arch::x86_64::__cpuid_count(7, 0);
+            CpuidEntry {
+                leaf: 7,
+                subleaf: Some(0),
+                eax: result.eax,
+                ebx: result.ebx,
+                ecx: result.ecx,
+                edx: result.edx,
+            }
+        } else {
+            // You're running PHD on something other than x86-64?
+            // Have you ported Propolis to ARM? Cool!
+            panic!("host CPUID queries only work on x86-64 hosts");
+        }
+    }
+}
+
 #[phd_testcase]
 async fn guest_cpu_legacy_topo_test(ctx: &TestCtx) {
     // As of the introduction of explicit CPU topology configuration, the extant
@@ -960,6 +980,25 @@ async fn turin_v2_cpu_speclization(ctx: &TestCtx) {
         cpuid_leaf!(0x8000001f, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x80000021, 0x411d8c47, 0x00000000, 0x00000000, 0x00000000),
     ];
+
+    let guest_extended_features = TURIN_V2
+        .iter()
+        .find(|entry| entry.leaf == 7)
+        .expect("guest profile has Structured Extended Feature Identifiers");
+    let host_extended_features = host_cpu_extended_features();
+
+    // This should really compare the wanted guest and actual host via
+    // `cpu_platform::functionally_same` in Omicron. This will do until that is
+    // extracted and used instead.
+    let missing_bits =
+        !host_extended_features.ebx & guest_extended_features.ebx;
+    if missing_bits != 0 {
+        phd_skip!(format!(
+            "Guest needs CPUID feature bits this host doesn't have. From at \
+            least leaf 7 EBX, missing bits: 0x{:08x}",
+            missing_bits
+        ));
+    }
 
     let mut cfg = ctx.vm_config_builder("turin_v2_cpu_speclization");
     cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(4));
