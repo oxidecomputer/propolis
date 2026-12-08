@@ -186,8 +186,8 @@ pub(crate) enum VmError {
     #[error("VM is currently shutting down")]
     RundownInProgress,
 
-    #[error("VM initialization failed: {0}")]
-    InitializationFailed(String),
+    #[error("VM initialization failed")]
+    InitializationFailed(#[source] anyhow::Error),
 
     #[error("Forbidden state change")]
     ForbiddenStateChange(#[from] request_queue::RequestDeniedReason),

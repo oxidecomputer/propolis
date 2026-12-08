@@ -102,6 +102,9 @@ pub enum MigrateError {
     InstanceSpecsIncompatible(String),
 
     /// Attempted to migrate an uninitialized instance
+    ///
+    /// Holds the cause chain as text rather than an `anyhow::Error`:
+    /// `MigrateError` is serialized to the other side of the migration.
     #[error("failed to initialize the target VM: {0}")]
     TargetInstanceInitializationFailed(String),
 
