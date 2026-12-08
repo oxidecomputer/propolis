@@ -381,6 +381,16 @@ impl VmmHdl {
             .unwrap_or(false)
     }
 
+    /// Returns true if the hypervisor emulates the RTC and the ACPI PM timer.
+    /// bhyve does. KVM does not, and the chipset emulates them in userspace.
+    pub fn has_rtc_and_pm_timer(&self) -> bool {
+        match &self.inner {
+            Inner::Bhyve(_) => true,
+            #[cfg(target_os = "linux")]
+            Inner::Kvm(_) => false,
+        }
+    }
+
     /// Issues a request to update the virtual RTC time.
     pub fn rtc_settime(&self, time: Duration) -> Result<()> {
         self.bhyve()?.rtc_settime(time)

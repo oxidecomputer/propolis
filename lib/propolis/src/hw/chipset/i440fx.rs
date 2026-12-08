@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::common::*;
 use crate::hw::bhyve::{
@@ -16,6 +17,7 @@ use crate::hw::ids::pci::{
     PIIX4_HB_SUB_DEV_ID, PIIX4_PM_DEV_ID, PIIX4_PM_SUB_DEV_ID, VENDOR_INTEL,
     VENDOR_OXIDE,
 };
+use crate::hw::mc146818::{self, Mc146818};
 use crate::hw::pci::topology::{LogicalBusId, RoutedBusId};
 use crate::hw::pci::{
     self, Bdf, INTxPinID, LintrCfg, PcieCfgDecoder, PioCfgDecoder,
@@ -342,13 +344,54 @@ impl MigrateMulti for I440FxHostBridge {
     }
 }
 
+/// The real-time clock of the LPC bridge.
+pub enum Rtc {
+    /// The hypervisor emulates the RTC.
+    Kernel(Arc<BhyveRtc>),
+    /// Propolis emulates the RTC as a device on the port IO bus.
+    Emulated(Arc<Mc146818>),
+}
+impl Rtc {
+    /// Set the time of day the guest reads, as time since the Unix epoch.
+    pub fn set_time(&self, time: Duration) -> std::io::Result<()> {
+        match self {
+            Rtc::Kernel(rtc) => rtc.set_time(time),
+            Rtc::Emulated(rtc) => {
+                rtc.set_time(time);
+                Ok(())
+            }
+        }
+    }
+
+    /// Store memory size information within the NVRAM area of the RTC.
+    pub fn memsize_to_nvram(
+        &self,
+        low_mem_bytes: u32,
+        high_mem_bytes: u64,
+    ) -> std::io::Result<()> {
+        match self {
+            Rtc::Kernel(rtc) => {
+                rtc.memsize_to_nvram(low_mem_bytes, high_mem_bytes)
+            }
+            Rtc::Emulated(rtc) => {
+                for (offset, value) in
+                    mc146818::memsize_nvram(low_mem_bytes, high_mem_bytes)
+                {
+                    rtc.write_nvram(offset, value);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 pub struct Piix3Lpc {
     pci_state: pci::DeviceState,
 
     pub pic: Arc<BhyveAtPic>,
     pub pit: Arc<BhyveAtPit>,
     pub ioapic: Arc<BhyveIoApic>,
-    pub rtc: Arc<BhyveRtc>,
+    pub rtc: Rtc,
 
     reg_pir: Mutex<[u8; PIR_LEN]>,
     irq_config: Arc<IrqConfig>,
@@ -369,6 +412,11 @@ impl Piix3Lpc {
         .finish();
 
         let irq_config = IrqConfig::create(hdl.clone());
+        let rtc = if hdl.has_rtc_and_pm_timer() {
+            Rtc::Kernel(BhyveRtc::create(hdl.clone()))
+        } else {
+            Rtc::Emulated(Mc146818::create())
+        };
 
         Arc::new(Self {
             pci_state,
@@ -376,7 +424,7 @@ impl Piix3Lpc {
             pic: BhyveAtPic::create(hdl.clone()),
             pit: BhyveAtPit::create(hdl.clone()),
             ioapic: BhyveIoApic::create(hdl.clone()),
-            rtc: BhyveRtc::create(hdl.clone()),
+            rtc,
 
             reg_pir: Mutex::new([0u8; PIR_LEN]),
             post_code: AtomicU8::new(0),
@@ -396,6 +444,9 @@ impl Piix3Lpc {
         .unwrap();
         pio.register(ibmpc::PORT_POST_CODE, ibmpc::LEN_POST_CODE, piofn)
             .unwrap();
+        if let Rtc::Emulated(rtc) = &self.rtc {
+            rtc.attach(pio);
+        }
     }
 
     fn pio_rw(&self, port: u16, rwo: RWOp) {
@@ -499,9 +550,15 @@ impl Lifecycle for Piix3Lpc {
     }
     fn reset(&self) {
         self.pci_state.reset(self);
+        if let Rtc::Emulated(rtc) = &self.rtc {
+            rtc.reset();
+        }
     }
     fn migrate(&self) -> Migrator<'_> {
-        Migrator::Multi(self)
+        match &self.rtc {
+            Rtc::Kernel(_) => Migrator::Multi(self),
+            Rtc::Emulated(_) => Migrator::NonMigratable,
+        }
     }
 }
 impl MigrateMulti for Piix3Lpc {
@@ -525,7 +582,12 @@ impl MigrateMulti for Piix3Lpc {
         MigrateMulti::export(self.pic.as_ref(), output, ctx)?;
         MigrateMulti::export(self.pit.as_ref(), output, ctx)?;
         MigrateMulti::export(self.ioapic.as_ref(), output, ctx)?;
-        MigrateMulti::export(self.rtc.as_ref(), output, ctx)?;
+        match &self.rtc {
+            Rtc::Kernel(rtc) => {
+                MigrateMulti::export(rtc.as_ref(), output, ctx)?
+            }
+            Rtc::Emulated(_) => return Err(MigrateStateError::NonMigratable),
+        }
         Ok(())
     }
 
@@ -546,7 +608,10 @@ impl MigrateMulti for Piix3Lpc {
         MigrateMulti::import(self.pic.as_ref(), offer, ctx)?;
         MigrateMulti::import(self.pit.as_ref(), offer, ctx)?;
         MigrateMulti::import(self.ioapic.as_ref(), offer, ctx)?;
-        MigrateMulti::import(self.rtc.as_ref(), offer, ctx)?;
+        match &self.rtc {
+            Rtc::Kernel(rtc) => MigrateMulti::import(rtc.as_ref(), offer, ctx)?,
+            Rtc::Emulated(_) => return Err(MigrateStateError::NonMigratable),
+        }
 
         Ok(())
     }
@@ -797,11 +862,23 @@ impl TryFrom<migrate::Piix3PmV1> for PMRegs {
     }
 }
 
+/// The ACPI PM timer of the power management device.
+pub enum PmTimer {
+    /// The hypervisor emulates the timer and handles reads of its port in the
+    /// kernel.
+    Kernel(Arc<BhyvePmTimer>),
+    /// Propolis emulates the timer. The count is the time elapsed since the
+    /// given instant on the host's monotonic clock, at the timer's frequency.
+    /// The count keeps advancing while the VM is paused, as the timers that KVM
+    /// emulates do.
+    Emulated(Instant),
+}
+
 pub struct Piix3PM {
     pci_state: pci::DeviceState,
 
     /// ACPI PM Timer
-    pub pmtimer: Arc<BhyvePmTimer>,
+    pub pmtimer: PmTimer,
 
     regs: Mutex<PMRegs>,
     power_pin: Arc<dyn IntrPin>,
@@ -833,10 +910,15 @@ impl Piix3PM {
         .finish();
 
         let regs = PMRegs::default();
+        let pmtimer = if hdl.has_rtc_and_pm_timer() {
+            PmTimer::Kernel(BhyvePmTimer::create(hdl, regs.pmtimer_port()))
+        } else {
+            PmTimer::Emulated(Instant::now())
+        };
         Arc::new(Self {
             pci_state,
 
-            pmtimer: BhyvePmTimer::create(hdl, regs.pmtimer_port()),
+            pmtimer,
 
             regs: Mutex::new(regs),
             power_pin,
@@ -924,6 +1006,14 @@ impl Piix3PM {
             "offset" => _wo.offset(), "register" => ?id);
     }
     fn pmreg_read(&self, id: &PmReg, ro: &mut ReadOp) {
+        if let (PmReg::PmTmr, PmTimer::Emulated(since)) = (id, &self.pmtimer) {
+            // The count is the number of ticks at 3.579545 MHz since
+            // `since`, truncated to 32 bits.
+            const HZ: u128 = 3_579_545;
+            let ticks = since.elapsed().as_nanos() * HZ / 1_000_000_000;
+            ro.write_u32(ticks as u32);
+            return;
+        }
         let regs = &self.regs.lock().unwrap();
         match id {
             PmReg::PmSts => {
@@ -1050,16 +1140,26 @@ impl Lifecycle for Piix3PM {
             self.update_sci(&regs);
         }
 
-        self.pmtimer.reset();
+        if let PmTimer::Kernel(pmtimer) = &self.pmtimer {
+            pmtimer.reset();
+        }
     }
     fn resume(&self) {
-        self.pmtimer.resume();
+        if let PmTimer::Kernel(pmtimer) = &self.pmtimer {
+            pmtimer.resume();
+        }
     }
     fn start(&self) -> anyhow::Result<()> {
-        self.pmtimer.start()
+        match &self.pmtimer {
+            PmTimer::Kernel(pmtimer) => pmtimer.start(),
+            PmTimer::Emulated(_) => Ok(()),
+        }
     }
     fn migrate(&self) -> Migrator<'_> {
-        Migrator::Multi(self)
+        match &self.pmtimer {
+            PmTimer::Kernel(_) => Migrator::Multi(self),
+            PmTimer::Emulated(_) => Migrator::NonMigratable,
+        }
     }
 }
 impl MigrateMulti for Piix3PM {
@@ -1073,7 +1173,14 @@ impl MigrateMulti for Piix3PM {
 
         MigrateMulti::export(&self.pci_state, output, ctx)?;
 
-        MigrateMulti::export(self.pmtimer.as_ref(), output, ctx)?;
+        match &self.pmtimer {
+            PmTimer::Kernel(pmtimer) => {
+                MigrateMulti::export(pmtimer.as_ref(), output, ctx)?
+            }
+            PmTimer::Emulated(_) => {
+                return Err(MigrateStateError::NonMigratable)
+            }
+        }
 
         Ok(())
     }
@@ -1091,7 +1198,14 @@ impl MigrateMulti for Piix3PM {
 
         MigrateMulti::import(&self.pci_state, offer, ctx)?;
 
-        MigrateMulti::import(self.pmtimer.as_ref(), offer, ctx)?;
+        match &self.pmtimer {
+            PmTimer::Kernel(pmtimer) => {
+                MigrateMulti::import(pmtimer.as_ref(), offer, ctx)?
+            }
+            PmTimer::Emulated(_) => {
+                return Err(MigrateStateError::NonMigratable)
+            }
+        }
 
         Ok(())
     }

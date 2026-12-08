@@ -19,6 +19,10 @@ pub const PORT_POST_CODE: u16 = 0x80;
 pub const LEN_FAST_A20: u16 = 1;
 pub const LEN_POST_CODE: u16 = 1;
 
+pub const PORT_RTC_INDEX: u16 = 0x70;
+pub const PORT_RTC_DATA: u16 = 0x71;
+pub const LEN_RTC: u16 = 2;
+
 pub const PORT_PS2_DATA: u16 = 0x60;
 pub const PORT_PS2_CMD_STATUS: u16 = 0x64;
 

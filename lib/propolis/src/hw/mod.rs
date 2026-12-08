@@ -6,6 +6,7 @@ pub mod bhyve;
 pub mod chipset;
 pub mod ibmpc;
 pub mod ids;
+pub mod mc146818;
 pub mod nvme;
 pub mod pci;
 pub mod ps2;

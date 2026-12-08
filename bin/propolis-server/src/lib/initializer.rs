@@ -290,7 +290,7 @@ impl MachineInitializer<'_> {
     ) -> Result<(), MachineInitError> {
         let (lowmem, highmem) = get_spec_guest_ram_limits(self.spec);
 
-        let rtc = chipset.isa.rtc.as_ref();
+        let rtc = &chipset.isa.rtc;
         rtc.memsize_to_nvram(lowmem as u32, highmem as u64)
             .context("failed to write guest memory size to RTC NVRAM")?;
         rtc.set_time(

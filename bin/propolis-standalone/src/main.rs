@@ -1280,7 +1280,7 @@ fn setup_instance(
     guard.inventory.register(&chipset_pm);
 
     // RTC: populate time and CMOS
-    let rtc = chipset_lpc.rtc.as_ref();
+    let rtc = &chipset_lpc.rtc;
     rtc.memsize_to_nvram(lowmem as u32, highmem as u64)?;
     rtc.set_time(
         SystemTime::now()
