@@ -38,7 +38,7 @@ impl From<Spec> for v9::instance_spec::InstanceSpec {
                     V1_PLACEHOLDER_CPUS,
                 ),
             )
-            .expect("the legacy topology is valid for any vCPU count");
+            .expect("the legacy topology is valid for 2 vCPUs");
             let cpus =
                 std::mem::replace(&mut spec.board.cpus, V1_PLACEHOLDER_CPUS);
             let topo =

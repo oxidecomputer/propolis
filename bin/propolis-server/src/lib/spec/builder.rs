@@ -602,7 +602,7 @@ mod test {
         let topo =
             CpuTopology { has_smt: false, ..CpuTopology::single_socket_smt() };
         SpecBuilder::with_instance_spec_board(board_with(4, topo, vec![]))
-            .expect("no leaf B to specialize");
+            .expect("specialization succeeds without leaf B");
 
         let leaf_b = [0, 1]
             .into_iter()
