@@ -47,11 +47,11 @@ impl CpuTopology {
         }
     }
 
-    pub fn single_socket_smt() -> Self {
+    pub fn single_socket_smt(max_vcpus_sharing_l3: u16) -> Self {
         Self {
             has_smt: true,
             sockets: 1,
-            max_vcpus_sharing_l3: 16,
+            max_vcpus_sharing_l3,
             topo_leaves: TopoLeaves {
                 std_1: TopoAction::Specialize,
                 std_4: TopoAction::Specialize,
