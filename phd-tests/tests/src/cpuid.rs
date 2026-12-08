@@ -814,7 +814,7 @@ fn assert_cpuid_entries_eq(actual: &CpuidEntry, expected: &CpuidEntry) {
 async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
     const MILAN_V1_INSTANTIATED: &[CpuidEntry] = &[
         cpuid_leaf!(0x00000000, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
-        cpuid_leaf!(0x00000001, 0x00A00F11, 0x01200800, 0xFED83203, 0x178BFBFF),
+        cpuid_leaf!(0x00000001, 0x00A00F11, 0x01060800, 0xFED83203, 0x178BFBFF),
         cpuid_leaf!(0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x00000003, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
@@ -874,7 +874,7 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
             0x8000001D, 0x01, 0x00004143, 0x0000003F, 0x00000000, 0x00000000
         ),
         cpuid_subleaf!(
-            0x8000001D, 0x02, 0x0007C163, 0x0000003F, 0x00000000, 0x00000000
+            0x8000001D, 0x02, 0x00014163, 0x0000003F, 0x00000000, 0x00000000
         ),
         cpuid_leaf!(0x8000001E, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
@@ -885,8 +885,8 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
     // > The representative CPUID dump happened to come from processor 1 on a
     // > two-processor VM.
     let mut cfg = ctx.vm_config_builder("milan_v1_cpu_speclization");
-    cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(32));
-    cfg.cpus(32);
+    cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(6));
+    cfg.cpus(6);
     cfg.cpuid(MILAN_RFD314.to_vec());
     let mut vm = ctx.spawn_vm(&cfg, None).await?;
     vm.launch().await?;
