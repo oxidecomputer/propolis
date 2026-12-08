@@ -504,8 +504,6 @@ fn host_cpu_extended_features() -> CpuidEntry {
                 edx: result.edx,
             }
         } else {
-            // You're running PHD on something other than x86-64?
-            // Have you ported Propolis to ARM? Cool!
             panic!("host CPUID queries only work on x86-64 hosts");
         }
     }
@@ -632,7 +630,7 @@ const CPUID_LINUX_UTIL: &[u8] =
 
 async fn install_cpuid_util(vm: &TestVm) -> Result<(), anyhow::Error> {
     // Shovel `cpuid.linux.bin` into the guest one bit at a time. This will do
-    // until can at least attach auxiliary data disks.
+    // until we can at least attach auxiliary data disks.
     for chunk in CPUID_LINUX_UTIL.chunks(64) {
         let encoded = hex::encode(chunk);
         let write_part = format!("echo {} >> /tmp/cpuid.linux.hex", encoded);
@@ -886,9 +884,6 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
         phd_skip!("Can't expect to boot AMD-style CPUID bits on non-AMD CPU");
     };
 
-    // Omicron cpu_platform.rs describes the CPU count and ID choice below:
-    // > The representative CPUID dump happened to come from processor 1 on a
-    // > two-processor VM.
     let mut cfg = ctx.vm_config_builder("milan_v1_cpu_speclization");
     cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(6));
     cfg.cpus(6);
