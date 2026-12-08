@@ -24,7 +24,7 @@ use crate::spec::SerialPortDevice;
 
 use super::{
     Board, BootOrderEntry, BootSettings, Disk, Nic, QemuPvpanic, SerialPort,
-    VirtioSocket,
+    VirtioSocket, VmTopology,
 };
 
 #[cfg(feature = "failure-injection")]
@@ -69,6 +69,12 @@ pub(crate) enum SpecBuilderError {
 
     #[error("failed to read default CPUID settings from the host")]
     DefaultCpuidReadFailed(#[from] cpuid_utils::host::GetHostCpuidError),
+
+    #[error(transparent)]
+    InvalidCpuTopology(#[from] super::TopologyError),
+
+    #[error("can't specialize CPUID for this CPU topology")]
+    CpuidSpecializationFailed(#[from] propolis::cpuid::SpecializeError),
 }
 
 /// A builder onto which devices and other components are added as an
@@ -83,7 +89,7 @@ pub(crate) enum SpecBuilderError {
 /// closer-to-internal definitions that `SpecBuilder` accepts. In theory,
 /// hopefully, this means `SpecBuilder` itself changes rarely and can be more
 /// readily audited for semantic drift.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct SpecBuilder {
     spec: super::Spec,
     pci_paths: BTreeSet<PciPath>,
@@ -92,9 +98,22 @@ pub(crate) struct SpecBuilder {
 }
 
 impl SpecBuilder {
+    /// Creates a builder for a spec with the supplied board and CPUID values
+    /// and no other components.
+    fn new(board: Board, cpuid: cpuid_utils::CpuidSet) -> Self {
+        Self {
+            spec: super::Spec::new(board, cpuid),
+            pci_paths: BTreeSet::new(),
+            serial_ports: HashSet::new(),
+            component_names: BTreeSet::new(),
+        }
+    }
+
     pub(super) fn with_instance_spec_board(
         board: InstanceSpecBoard,
     ) -> Result<Self, SpecBuilderError> {
+        let topology = VmTopology::new(board.cpus, board.cpu_topology)?;
+
         let cpuid = match board.cpuid {
             Some(cpuid) => cpuid_utils::CpuidSet::from_map(
                 cpuid.entries.try_into()?,
@@ -105,21 +124,22 @@ impl SpecBuilder {
             )?,
         };
 
-        Ok(Self {
-            spec: super::Spec {
-                board: Board {
-                    cpus: board.cpus,
-                    memory_mb: board.memory_mb,
-                    chipset: board.chipset,
-                    guest_hv_interface: board.guest_hv_interface,
-                    cpu_topology: board.cpu_topology,
-                    acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
-                },
-                cpuid,
-                ..Default::default()
+        // Now that we have which CPUID leaves are available, we can do a
+        // dry run specialization pass for vCPU 0. This lets us catch any
+        // specializations early instead of later at VM initialization.
+        let _ = topology.specialize_cpuid(0, cpuid.clone())?;
+
+        Ok(Self::new(
+            Board {
+                cpus: board.cpus,
+                memory_mb: board.memory_mb,
+                chipset: board.chipset,
+                guest_hv_interface: board.guest_hv_interface,
+                topology,
+                acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
             },
-            ..Default::default()
-        })
+            cpuid,
+        ))
     }
 
     /// Sets the spec's boot order to the list of disk devices specified in
@@ -407,9 +427,13 @@ impl SpecBuilder {
 mod test {
     use propolis_api_types::instance_spec::components::{
         backends::{BlobStorageBackend, VirtioNetworkBackend},
-        board::{Chipset, CpuTopology, GuestHypervisorInterface, I440Fx},
+        board::{
+            Chipset, CpuTopology, Cpuid, CpuidEntry, GuestHypervisorInterface,
+            I440Fx, TopoAction,
+        },
         devices::{VirtioDisk, VirtioNic},
     };
+    use propolis_api_types::instance_spec::CpuidVendor;
     use uuid::Uuid;
 
     use crate::spec::{StorageBackend, StorageDevice};
@@ -423,13 +447,11 @@ mod test {
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
             guest_hv_interface: GuestHypervisorInterface::Bhyve,
             acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
-            cpu_topology: CpuTopology::single_socket_smt(),
+            topology: VmTopology::new(4, CpuTopology::single_socket_smt())
+                .unwrap(),
         };
 
-        SpecBuilder {
-            spec: crate::spec::Spec { board, ..Default::default() },
-            ..Default::default()
-        }
+        SpecBuilder::new(board, cpuid_utils::CpuidSet::default())
     }
 
     #[test]
@@ -537,5 +559,64 @@ mod test {
                 }
             )
             .is_err());
+    }
+
+    fn board_with(
+        cpus: u16,
+        cpu_topology: CpuTopology,
+        entries: Vec<CpuidEntry>,
+    ) -> InstanceSpecBoard {
+        InstanceSpecBoard {
+            cpus,
+            memory_mb: 512,
+            chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
+            guest_hv_interface: GuestHypervisorInterface::Bhyve,
+            // Providing CPUID entries also keeps this from querying bhyve for
+            // defaults, so these tests can run without a VMM.
+            cpuid: Some(Cpuid { entries, vendor: CpuidVendor::Amd }),
+            cpu_topology,
+        }
+    }
+
+    fn specialization_failed(res: Result<SpecBuilder, SpecBuilderError>) {
+        match res {
+            Err(SpecBuilderError::CpuidSpecializationFailed(_)) => {}
+            Err(e) => panic!("expected CPUID specialization failure, got {e}"),
+            Ok(_) => panic!("expected CPUID specialization failure, got Ok"),
+        }
+    }
+
+    #[test]
+    fn std_1_clear_rejected() {
+        let mut topo = CpuTopology::single_socket_smt();
+        topo.topo_leaves.std_1 = TopoAction::Clear;
+        specialization_failed(SpecBuilder::with_instance_spec_board(
+            board_with(4, topo, vec![]),
+        ));
+    }
+
+    #[test]
+    fn non_smt_leaf_b_rejected() {
+        // Specializing leaf B without SMT isn't supported, but only matters if
+        // the CPUID set actually has a leaf B to specialize.
+        let topo =
+            CpuTopology { has_smt: false, ..CpuTopology::single_socket_smt() };
+        SpecBuilder::with_instance_spec_board(board_with(4, topo, vec![]))
+            .expect("specialization succeeds without leaf B");
+
+        let leaf_b = [0, 1]
+            .into_iter()
+            .map(|subleaf| CpuidEntry {
+                leaf: 0xb,
+                subleaf: Some(subleaf),
+                eax: 0,
+                ebx: 0,
+                ecx: 0,
+                edx: 0,
+            })
+            .collect();
+        specialization_failed(SpecBuilder::with_instance_spec_board(
+            board_with(4, topo, leaf_b),
+        ));
     }
 }
