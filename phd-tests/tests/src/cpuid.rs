@@ -461,6 +461,7 @@ async fn check_cache_topo(
 /// primarily tested on AMD x86-64 processors, is expected to reasonably work on
 /// Intel x86-64 processors, and expects no particular suppport elsewhere.
 /// (yet?)
+#[derive(PartialEq)]
 enum CpuVendor {
     Intel,
     Amd,
