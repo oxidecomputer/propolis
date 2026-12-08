@@ -881,6 +881,10 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
         cpuid_leaf!(0x80000021, 0x00000045, 0x00000000, 0x00000000, 0x00000000),
     ];
 
+    if host_cpu_vendor() != CpuVendor::Amd {
+        phd_skip!("Can't expect to boot AMD-style CPUID bits on non-AMD CPU");
+    };
+
     // Omicron cpu_platform.rs describes the CPU count and ID choice below:
     // > The representative CPUID dump happened to come from processor 1 on a
     // > two-processor VM.
@@ -980,6 +984,10 @@ async fn turin_v2_cpu_speclization(ctx: &TestCtx) {
         cpuid_leaf!(0x8000001f, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x80000021, 0x411d8c47, 0x00000000, 0x00000000, 0x00000000),
     ];
+
+    if host_cpu_vendor() != CpuVendor::Amd {
+        phd_skip!("Can't expect to boot AMD-style CPUID bits on non-AMD CPU");
+    };
 
     let guest_extended_features = TURIN_V2
         .iter()
