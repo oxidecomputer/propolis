@@ -336,7 +336,7 @@ impl VmConfig {
             .as_ref()
             .map(|cfg| cfg.machine_settings.cpu_topology.as_str())
         {
-            None | Some("single_socket") => CpuTopology::single_socket_smt(),
+            None | Some("single_socket") => CpuTopology::single_socket_smt(16),
             Some("legacy_single_thread_sockets") => {
                 CpuTopology::legacy_single_thread_sockets(self.vcpus)
             }

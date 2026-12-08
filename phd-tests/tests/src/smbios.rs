@@ -79,7 +79,7 @@ async fn check_type4_hardware_thread(
 #[phd_testcase]
 async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
     let num_cpus = ctx.default_guest_cpus();
-    let test_topo = CpuTopology::single_socket_smt();
+    let test_topo = CpuTopology::single_socket_smt(16);
 
     let vm = super::launch_test_vm_with_topo(
         ctx,
@@ -94,7 +94,7 @@ async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
 #[phd_testcase]
 async fn guest_smbios_single_socket_no_smt(ctx: &TestCtx) {
     let num_cpus = ctx.default_guest_cpus();
-    let mut test_topo = CpuTopology::single_socket_smt();
+    let mut test_topo = CpuTopology::single_socket_smt(8);
     test_topo.has_smt = false;
 
     // This is unconditional, and you'd think to just make phd_skip!()

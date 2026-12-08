@@ -94,7 +94,13 @@ impl<'dr> VmConfig<'dr> {
             migration_failure: None,
             guest_hv_interface: None,
             vsock: None,
-            cpu_topology: CpuTopology::single_socket_smt(),
+            // Bit of a stretch, but an OK default, maybe? Zen 3/Zen 5 systems
+            // happen to have 8 cores per CCD (so, 16 threads with SMT). Future
+            // processors will have more, and Intel generally shares L3 across a
+            // whole socket.
+            //
+            // We probably should just defer to the host's value here.
+            cpu_topology: CpuTopology::single_socket_smt(16),
         };
 
         config.boot_disk(

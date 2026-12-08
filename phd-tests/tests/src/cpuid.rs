@@ -504,7 +504,7 @@ async fn guest_cpu_legacy_topo_test(ctx: &TestCtx) {
     // is for use in the product's "initial" virtual platform with several other
     // decisions which would break guests to change.
     let legacy_topo = match host_cpu_vendor() {
-        CpuVendor::Intel => CpuTopology::single_socket_smt(),
+        CpuVendor::Intel => CpuTopology::single_socket_smt(16),
         CpuVendor::Amd => {
             CpuTopology::legacy_single_thread_sockets(ctx.default_guest_cpus())
         }
@@ -550,7 +550,7 @@ async fn guest_cpu_single_socket_smt(ctx: &TestCtx) {
     // propolis-server's API, and control which leaves reflect that topology. In
     // all cases if we set a single-socket topology, that's what the guest
     // should show.
-    let test_topo = CpuTopology::single_socket_smt();
+    let test_topo = CpuTopology::single_socket_smt(16);
 
     let vm = super::launch_test_vm_with_topo(
         ctx,
