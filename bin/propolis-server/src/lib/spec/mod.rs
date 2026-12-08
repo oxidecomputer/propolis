@@ -263,7 +263,7 @@ pub(crate) struct VmTopology {
 
     legacy: bool,
     cpuid_vcpus_per_package: NonZeroU16,
-    cpuid_max_sharing_l3: NonZeroU16,
+    cpuid_max_vcpus_sharing_l3: NonZeroU16,
     smbios_core_count: u16,
     smbios_thread_count: u16,
     smbios_hardware_thread: bool,
@@ -277,7 +277,7 @@ impl VmTopology {
         cpus: u16,
         spec_topology: CpuTopology,
     ) -> Result<Self, TopologyError> {
-        let CpuTopology { has_smt, sockets, max_sharing_l3, .. } =
+        let CpuTopology { has_smt, sockets, max_vcpus_sharing_l3, .. } =
             spec_topology;
         if cpus == 0 {
             return Err(TopologyError::InvalidCpuCount);
@@ -285,11 +285,12 @@ impl VmTopology {
         if sockets == 0 {
             return Err(TopologyError::InvalidSocketCount);
         }
-        let max_sharing_l3 = if let Some(v) = NonZeroU16::new(max_sharing_l3) {
-            v
-        } else {
-            return Err(TopologyError::InvalidMaxSharingL3);
-        };
+        let max_vcpus_sharing_l3 =
+            if let Some(v) = NonZeroU16::new(max_vcpus_sharing_l3) {
+                v
+            } else {
+                return Err(TopologyError::InvalidMaxSharingL3);
+            };
         if !cpus.is_multiple_of(sockets) {
             return Err(TopologyError::NonHomogeneousSockets);
         }
@@ -326,7 +327,7 @@ impl VmTopology {
             spec: spec_topology,
             legacy,
             cpuid_vcpus_per_package,
-            cpuid_max_sharing_l3: max_sharing_l3,
+            cpuid_max_vcpus_sharing_l3: max_vcpus_sharing_l3,
             smbios_core_count,
             smbios_thread_count: cpus,
             smbios_hardware_thread,
@@ -387,7 +388,7 @@ impl VmTopology {
         }
 
         Specializer::new(self.cpuid_vcpus_per_package)
-            .with_cache_topo(self.cpuid_max_sharing_l3())
+            .with_cache_topo(self.cpuid_max_vcpus_sharing_l3())
             .with_cpu_topo(self.spec.has_smt, leaves_to_set.into_iter())
             .with_vcpuid(vcpuid)
             .clear_cpu_topo(leaves_to_clear.into_iter())
@@ -396,8 +397,8 @@ impl VmTopology {
 
     /// The maximum number of vCPUs that specialized CPUID topology leaves may
     /// describe as sharing an L3 cache.
-    pub fn cpuid_max_sharing_l3(&self) -> NonZeroU16 {
-        self.cpuid_max_sharing_l3
+    pub fn cpuid_max_vcpus_sharing_l3(&self) -> NonZeroU16 {
+        self.cpuid_max_vcpus_sharing_l3
     }
 
     /// The core count reported in the SMBIOS Type 4 (processor) table.

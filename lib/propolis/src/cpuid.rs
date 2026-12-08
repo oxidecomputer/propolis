@@ -54,7 +54,7 @@ pub struct Specializer {
     num_vcpu: NonZeroU16,
     vcpuid: Option<i32>,
     has_smt: bool,
-    max_sharing_l3: NonZeroU16,
+    max_vcpus_sharing_l3: NonZeroU16,
     cpu_topo_populate: BTreeSet<TopoKind>,
     cpu_topo_clear: BTreeSet<TopoKind>,
 }
@@ -64,7 +64,7 @@ impl Specializer {
             num_vcpu: count,
             vcpuid: None,
             has_smt: false,
-            max_sharing_l3: count,
+            max_vcpus_sharing_l3: count,
             cpu_topo_populate: BTreeSet::new(),
             cpu_topo_clear: BTreeSet::new(),
         }
@@ -98,8 +98,8 @@ impl Specializer {
     /// Without an explicit cache topology to be specialized for, the resulting
     /// CPUID leaves will indicate L1/L2 caches shared according to SMT and an
     /// L3 cache shared across all vCPUs.
-    pub fn with_cache_topo(self, max_sharing_l3: NonZeroU16) -> Self {
-        Self { max_sharing_l3, ..self }
+    pub fn with_cache_topo(self, max_vcpus_sharing_l3: NonZeroU16) -> Self {
+        Self { max_vcpus_sharing_l3, ..self }
     }
 
     /// Specify CPU topology types to clear from the specialized [CpuidSet]
@@ -410,7 +410,9 @@ impl Specializer {
                             }
                         } else {
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
-                            let shifted_vcpu = (num_vcpu - 1) << 14;
+                            let shifted_vcpu =
+                                (self.max_vcpus_sharing_l3.get() - 1) << 14;
+
                             if shifted_vcpu & !LEAF4_EAX_VCPU_MASK != 0 {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
@@ -546,11 +548,17 @@ impl Specializer {
                             break;
                         }
 
-                        let max_cores_sharing_cache = match cache_level {
+                        let max_vcpus_sharing_cache = match cache_level {
                             // CacheLevel = Level 1 or Level 2
-                            0b001 | 0b010 => 1,
+                            0b001 | 0b010 => {
+                                if self.has_smt {
+                                    2
+                                } else {
+                                    1
+                                }
+                            }
                             // CacheLevel = Level 3
-                            0b011 => u32::from(self.max_sharing_l3.get()),
+                            0b011 => u32::from(self.max_vcpus_sharing_l3.get()),
                             other => {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
@@ -564,14 +572,8 @@ impl Specializer {
                             }
                         };
 
-                        let max_num_sharing_cache = if self.has_smt {
-                            max_cores_sharing_cache * 2
-                        } else {
-                            max_cores_sharing_cache
-                        };
-
                         let num_sharing_cache =
-                            std::cmp::min(max_num_sharing_cache, num_vcpu);
+                            std::cmp::min(max_vcpus_sharing_cache, num_vcpu);
 
                         let shifted_num_sharing_cache =
                             (num_sharing_cache - 1) << 14;

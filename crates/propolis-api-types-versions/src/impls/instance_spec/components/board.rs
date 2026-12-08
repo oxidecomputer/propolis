@@ -34,7 +34,7 @@ impl CpuTopology {
             // completeness in describing the "before explicit virtual
             // platforms" state of a propolis-server VM. The value of `std_4`
             // has no bearing on the behavior of an Oxide rack's VMs.
-            max_sharing_l3: cpus,
+            max_vcpus_sharing_l3: cpus,
             topo_leaves: TopoLeaves {
                 std_1: TopoAction::Specialize,
                 std_4: TopoAction::Specialize,
@@ -51,7 +51,7 @@ impl CpuTopology {
         Self {
             has_smt: true,
             sockets: 1,
-            max_sharing_l3: 8,
+            max_vcpus_sharing_l3: 16,
             topo_leaves: TopoLeaves {
                 std_1: TopoAction::Specialize,
                 std_4: TopoAction::Specialize,
