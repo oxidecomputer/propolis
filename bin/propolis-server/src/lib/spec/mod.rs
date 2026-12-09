@@ -388,17 +388,11 @@ impl VmTopology {
         }
 
         Specializer::new(self.cpuid_vcpus_per_package)
-            .with_cache_topo(self.cpuid_max_vcpus_sharing_l3())
+            .with_cache_topo(self.cpuid_max_vcpus_sharing_l3)
             .with_cpu_topo(self.spec.has_smt, leaves_to_set.into_iter())
             .with_vcpuid(vcpuid)
             .clear_cpu_topo(leaves_to_clear.into_iter())
             .execute(set)
-    }
-
-    /// The maximum number of vCPUs that specialized CPUID topology leaves may
-    /// describe as sharing an L3 cache.
-    pub fn cpuid_max_vcpus_sharing_l3(&self) -> NonZeroU16 {
-        self.cpuid_max_vcpus_sharing_l3
     }
 
     /// The core count reported in the SMBIOS Type 4 (processor) table.

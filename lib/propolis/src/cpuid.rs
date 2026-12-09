@@ -549,7 +549,7 @@ impl Specializer {
                             break;
                         }
 
-                        let max_vcpus_sharing_cache = match cache_level {
+                        let num_sharing_cache = match cache_level {
                             // CacheLevel = Level 1 or Level 2
                             0b001 | 0b010 => {
                                 if self.has_smt {
@@ -559,7 +559,15 @@ impl Specializer {
                                 }
                             }
                             // CacheLevel = Level 3
-                            0b011 => u32::from(self.max_vcpus_sharing_l3.get()),
+                            0b011 => {
+                                // Clamp only for L3 caches to preserve existing
+                                // 2-way shared L1/L2 for instances that had
+                                // Ext1D, 1 vCPU, and also have has_smt=true.
+                                std::cmp::min(
+                                    u32::from(self.max_vcpus_sharing_l3.get()),
+                                    num_vcpu,
+                                )
+                            }
                             other => {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
@@ -572,9 +580,6 @@ impl Specializer {
                                 );
                             }
                         };
-
-                        let num_sharing_cache =
-                            std::cmp::min(max_vcpus_sharing_cache, num_vcpu);
 
                         let shifted_num_sharing_cache =
                             (num_sharing_cache - 1) << 14;
