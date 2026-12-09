@@ -656,7 +656,7 @@ mod test {
 
     #[test]
     fn non_legacy_topologies() {
-        let smt = CpuTopology::single_socket_smt(16);
+        let smt = CpuTopology::single_socket_zen3_zen5();
         assert!(!VmTopology::new(8, smt).unwrap().is_legacy());
         assert_eq!(from_spec(8, smt), Ok((8, 4, 8, true)));
         assert_eq!(from_spec(7, smt), Err(TopologyError::InvalidThreadCount));

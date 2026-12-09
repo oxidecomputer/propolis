@@ -118,7 +118,7 @@ mod test {
                     entries: vec![],
                     vendor: CpuidVendor::Amd,
                 }),
-                cpu_topology: CpuTopology::single_socket_smt(16),
+                cpu_topology: CpuTopology::single_socket_zen3_zen5(),
             },
             components: Default::default(),
             smbios: Some(SmbiosType1Input {
@@ -202,7 +202,7 @@ mod test {
                     entries: vec![],
                     vendor: CpuidVendor::Amd,
                 }),
-                cpu_topology: CpuTopology::single_socket_smt(16),
+                cpu_topology: CpuTopology::single_socket_zen3_zen5(),
             },
             components: Default::default(),
             smbios: Some(SmbiosType1Input {
