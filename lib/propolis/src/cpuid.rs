@@ -418,7 +418,7 @@ impl Specializer {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
                                         leaf,
-                                        value: num_vcpu,
+                                        value: max_vcpus_sharing_l3,
                                         why: Some("too many vCPUs"),
                                     },
                                 );
