@@ -10,10 +10,11 @@
 # both each be ~4k of zeroes.
 # `-fcf-protection=none` to avoid `.note.gnu.property` (for CFG)
 # `-Wl,--build-id=none` to avoid `.note.gnu.build-id`
-# `-ffreestanding` to not depend on any guest particulars. Any Linux will do.
+# `-static -nostdlib` because we don't even want all of crt1.o.
+# `-ffreestanding` because we define replacement strlen and bzero.
 gcc -Os -flto \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables \
 	-Wl,-z,noseparate-code -fcf-protection=none -Wl,--build-id=none \
-	-freestanding \
+	-nostdlib -static -ffreestanding \
 	-Wall -Wpedantic \
-	-o cpuid.linux.bin cpuid.linux.c
+	-s -o cpuid.linux.bin cpuid.linux.c
