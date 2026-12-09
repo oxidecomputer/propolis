@@ -843,7 +843,7 @@ fn host_supports_cpuid(cpuid: &[CpuidEntry]) -> Result<(), anyhow::Error> {
 }
 
 #[phd_testcase]
-async fn milan_v1_cpu_speclization_1vcpu(ctx: &TestCtx) {
+async fn milan_v1_cpu_specialization_1vcpu(ctx: &TestCtx) {
     const MILAN_V1_INSTANTIATED_1VCPU: &[CpuidEntry] = &[
         cpuid_leaf!(0x00000000, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
         cpuid_leaf!(0x00000001, 0x00A00F11, 0x00010800, 0xFED83203, 0x178BFBFF),
@@ -916,7 +916,7 @@ async fn milan_v1_cpu_speclization_1vcpu(ctx: &TestCtx) {
 
     host_cpu_vendor_is_amd()?;
 
-    let mut cfg = ctx.vm_config_builder("milan_v1_cpu_speclization_1vcpu");
+    let mut cfg = ctx.vm_config_builder("milan_v1_cpu_specialization_1vcpu");
     cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(1));
     cfg.cpus(1);
     cfg.cpuid(MILAN_RFD314.to_vec());
@@ -935,7 +935,7 @@ async fn milan_v1_cpu_speclization_1vcpu(ctx: &TestCtx) {
 }
 
 #[phd_testcase]
-async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
+async fn milan_v1_cpu_specialization(ctx: &TestCtx) {
     const MILAN_V1_INSTANTIATED: &[CpuidEntry] = &[
         cpuid_leaf!(0x00000000, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
         cpuid_leaf!(0x00000001, 0x00A00F11, 0x01060800, 0xFED83203, 0x178BFBFF),
@@ -1007,7 +1007,7 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
 
     host_cpu_vendor_is_amd()?;
 
-    let mut cfg = ctx.vm_config_builder("milan_v1_cpu_speclization");
+    let mut cfg = ctx.vm_config_builder("milan_v1_cpu_specialization");
     cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(6));
     cfg.cpus(6);
     cfg.cpuid(MILAN_RFD314.to_vec());
@@ -1026,7 +1026,7 @@ async fn milan_v1_cpu_speclization(ctx: &TestCtx) {
 }
 
 #[phd_testcase]
-async fn turin_v2_cpu_speclization_1vcpu(ctx: &TestCtx) {
+async fn turin_v2_cpu_specialization_1vcpu(ctx: &TestCtx) {
     const TURIN_V2_INSTANTIATED_1VCPU: &[CpuidEntry] = &[
         cpuid_leaf!(0x00000000, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
         cpuid_leaf!(0x00000001, 0x00B00F21, 0x00010800, 0xFED83203, 0x178BFBFF),
@@ -1121,7 +1121,7 @@ async fn turin_v2_cpu_speclization_1vcpu(ctx: &TestCtx) {
     ext6_leaves[0].edx &= !0xfff3_0000;
     ext6_leaves[0].edx |= EXT6_L3_SIZE << 18;
 
-    let mut cfg = ctx.vm_config_builder("turin_v2_cpu_speclization_1vcpu");
+    let mut cfg = ctx.vm_config_builder("turin_v2_cpu_specialization_1vcpu");
     cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(1));
     cfg.cpus(1);
     cfg.cpuid(turin_v2_entries);
@@ -1140,7 +1140,7 @@ async fn turin_v2_cpu_speclization_1vcpu(ctx: &TestCtx) {
 }
 
 #[phd_testcase]
-async fn turin_v2_cpu_speclization(ctx: &TestCtx) {
+async fn turin_v2_cpu_specialization(ctx: &TestCtx) {
     const TURIN_V2_INSTANTIATED: &[CpuidEntry] = &[
         cpuid_leaf!(0x00000000, 0x0000000d, 0x68747541, 0x444d4163, 0x69746e65),
         cpuid_leaf!(0x00000001, 0x00b00f21, 0x01040800, 0xfed83203, 0x178bfbff),
@@ -1222,7 +1222,7 @@ async fn turin_v2_cpu_speclization(ctx: &TestCtx) {
 
     host_supports_cpuid(TURIN_V2)?;
 
-    let mut cfg = ctx.vm_config_builder("turin_v2_cpu_speclization");
+    let mut cfg = ctx.vm_config_builder("turin_v2_cpu_specialization");
     cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(4));
     cfg.cpus(4);
     cfg.cpuid(TURIN_V2.to_vec());
