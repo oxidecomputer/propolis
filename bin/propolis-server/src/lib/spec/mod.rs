@@ -285,15 +285,11 @@ impl VmTopology {
         if sockets == 0 {
             return Err(TopologyError::InvalidSocketCount);
         }
-        let max_vcpus_sharing_l3 =
-            if let Some(v) = NonZeroU16::new(max_vcpus_sharing_l3) {
-                v
-            } else {
-                return Err(TopologyError::InvalidMaxSharingL3);
-            };
         if !cpus.is_multiple_of(sockets) {
             return Err(TopologyError::NonHomogeneousSockets);
         }
+        let max_vcpus_sharing_l3 = NonZeroU16::new(max_vcpus_sharing_l3)
+            .ok_or(TopologyError::InvalidMaxSharingL3)?;
         let legacy =
             spec_topology == CpuTopology::legacy_single_thread_sockets(cpus);
 

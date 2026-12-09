@@ -755,6 +755,7 @@ async fn cpuid_query(
     })
 }
 
+#[track_caller]
 fn assert_cpuid_entries_eq(actual: &CpuidEntry, expected: &CpuidEntry) {
     if actual == expected {
         return;

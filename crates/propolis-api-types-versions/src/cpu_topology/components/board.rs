@@ -138,9 +138,6 @@ impl CpuTopology {
     /// Zen 5 systems. This indicates all vCPUs are in a single socket, with L3
     /// caches shared across up to 16 vCPUs.
     ///
-    /// Outside an Oxide rack, this description happens to be appropriate for
-    /// single-socket Zen 2 systems as well.
-    ///
     /// While VMs may start and run without issue on Intel, the cache topology
     /// from this preset differs from any actual Intel processor; even in
     /// Granite Rapids with multiple chiplets, the L3 cache is logically unified
