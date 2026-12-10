@@ -7160,6 +7160,7 @@ dependencies = [
  "erased-serde 0.4.5",
  "fatfs",
  "futures",
+ "helios-rot",
  "iddqd 0.3.18",
  "libc",
  "oxide-rot",

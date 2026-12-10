@@ -17,6 +17,7 @@ bhyve_api.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 cpuid_utils.workspace = true
 ctrlc.workspace = true
+helios-rot = { workspace = true, features = ["sled-agent"] }
 oxide-rot = { workspace = true, features = [ "ipcc", "mock" ] }
 fatfs.workspace = true
 futures.workspace = true

@@ -1701,7 +1701,7 @@ fn main() -> anyhow::Result<ExitCode> {
         config::parse(&target)
     }?;
 
-    slog::debug!(log, "wtf");
+    slog::debug!(log, "Config: {:?}", &config);
 
     // Create tokio runtime, we don't use the tokio::main macro
     // since we'll block in main when we call `Instance::wait_for_state`
@@ -1715,22 +1715,18 @@ fn main() -> anyhow::Result<ExitCode> {
     let _rt_guard = rt.enter();
 
     // If configured, setup an attestation server
-    if let Some(ref attest_cfg) = config.attestation {
+    if let Some(ref attest_cfg) = config.attest {
         let vm_instance_conf: Option<vm_attest::VmInstanceConf> = None;
         let vm_instance_conf = Arc::new(Mutex::new(vm_instance_conf));
 
-        attestation::populate_vm_instance_conf(
+        attestation::populate_vm_instance_config(
             &vm_instance_conf,
             &config,
-            attest_cfg,
+            &attest_cfg.vm_instance_conf,
             &log,
         )
         .context("populate VmInstanceConf from config")?;
-        slog::debug!(
-            log,
-            "AttestationConfig: {:?}",
-            config.attestation.as_ref()
-        );
+        slog::debug!(log, "AttestationConfig: {:?}", config.attest.as_ref());
         // search through devices for one bound to the vsock driver
         // NOTE: this will find the first such device, all others are ignored
         let (_, device) = config
@@ -1750,9 +1746,11 @@ fn main() -> anyhow::Result<ExitCode> {
             "bind address for attestation server: {attest_bind_addr}"
         );
 
-        let rot_backend =
-            attestation::attest_from_cfg(config.attestation.as_ref().unwrap())
-                .context("create VmInstanceRot from cfg")?;
+        let helios_rot =
+            attestation::helios_rot_from_cfg(&attest_cfg.helios_rot)
+                .context("create HeliosRot from HeliosRotAttestConfig")?;
+        let oxide_rot = attestation::oxide_rot_from_cfg(&attest_cfg.oxide_rot)
+            .context("create OxideRot from OxideRotAttestConfig")?;
 
         let listener = TcpListener::bind(attest_bind_addr)
             .context("bind to could not bind to attesation port")?;
@@ -1767,7 +1765,8 @@ fn main() -> anyhow::Result<ExitCode> {
 
             let _ = attestation::run_server(
                 &attest_log,
-                rot_backend,
+                helios_rot,
+                oxide_rot,
                 listener,
                 vm_instance_conf,
             );

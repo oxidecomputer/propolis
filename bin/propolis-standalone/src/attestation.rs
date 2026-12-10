@@ -13,12 +13,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use toml::map::Map;
 
-use oxide_rot::{OxideRot, ipcc::OxideRotIpcc, mock::OxideRotMock};
+use helios_rot::{DynHeliosRot, HeliosOsRot, HeliosRotMock};
+use oxide_rot::{ipcc::OxideRotIpcc, mock::OxideRotMock, OxideRot};
 use vm_attest::{Measurement, VmInstanceConf};
-use vm_attest::{Request, Response, VmInstanceRot};
+use vm_attest::{Request, Response, VmInstanceAttester, VmInstanceRot};
 
 use crate::config::{
-    AttestationBackend, AttestationConfig, Config, FileConfig, VsockDevice,
+    Config, FileConfig, HeliosRotAttestBackend, HeliosRotAttestConfig,
+    OxideRotAttestBackend, OxideRotAttestConfig, VmInstanceConfig, VsockDevice,
 };
 use propolis::vsock::proxy::VsockPortMapping;
 
@@ -90,13 +92,34 @@ pub fn get_path_for_boot_device(
     }
 }
 
-pub fn attest_from_cfg(
-    cfg: &AttestationConfig,
+pub fn helios_rot_from_cfg(
+    cfg: &HeliosRotAttestConfig,
+) -> Result<Box<dyn DynHeliosRot>> {
+    Ok(match cfg.backend {
+        HeliosRotAttestBackend::Mock => {
+            let cert_chain_path = cfg.cert_chain_path.as_ref().context(
+                "cert_chain_path required for Helios RoT mock backend",
+            )?;
+            let alias_key_path = cfg.alias_key_path.as_ref().context(
+                "alias_key_path required for Helios RoT mock backend",
+            )?;
+
+            Box::new(
+                HeliosRotMock::load(cert_chain_path, alias_key_path)
+                    .context("HeliosRotMock load artifacts")?,
+            )
+        }
+        HeliosRotAttestBackend::Os => Box::new(HeliosOsRot::default()),
+    })
+}
+
+pub fn oxide_rot_from_cfg(
+    cfg: &OxideRotAttestConfig,
 ) -> Result<Box<dyn OxideRot + Send + Sync>> {
     Ok(match cfg.backend {
-        AttestationBackend::Mock => {
-            let pki_path = cfg
-                .pki_path
+        OxideRotAttestBackend::Mock => {
+            let cert_chain_path = cfg
+                .cert_chain_path
                 .as_ref()
                 .context("pki_path required for mock backend")?;
             let log_path = cfg
@@ -108,11 +131,11 @@ pub fn attest_from_cfg(
                 .as_ref()
                 .context("alias_key_path required for mock backend")?;
             Box::new(
-                OxideRotMock::load(pki_path, log_path, alias_key_path)
+                OxideRotMock::load(cert_chain_path, log_path, alias_key_path)
                     .context("OxideRotMock load artifacts")?,
             )
         }
-        AttestationBackend::Ipcc => Box::new(OxideRotIpcc::new()),
+        OxideRotAttestBackend::Ipcc => Box::new(OxideRotIpcc::new()),
     })
 }
 
@@ -181,22 +204,22 @@ pub fn run_measure_boot_disk(
 }
 
 //
-pub fn populate_vm_instance_conf(
-    vm_instance_conf: &Arc<Mutex<Option<VmInstanceConf>>>,
+pub fn populate_vm_instance_config(
+    vm_instance_conf: &Arc<Mutex<Option<vm_attest::VmInstanceConf>>>,
     config: &Config,
-    attest_cfg: &AttestationConfig,
+    vm_instance_config: &VmInstanceConfig,
     log: &slog::Logger,
 ) -> Result<()> {
-    let project = uuid::Uuid::parse_str(&attest_cfg.project_uuid)
+    let project = uuid::Uuid::parse_str(&vm_instance_config.project_uuid)
         .context("Parse project UUID string")?;
-    let silo = uuid::Uuid::parse_str(&attest_cfg.project_uuid)
+    let silo = uuid::Uuid::parse_str(&vm_instance_config.project_uuid)
         .context("Parse project UUID string")?;
-    let uuid = uuid::Uuid::parse_str(&attest_cfg.instance_uuid)
+    let uuid = uuid::Uuid::parse_str(&vm_instance_config.instance_uuid)
         .context("Parse UUID string")?;
 
     match vm_instance_conf.lock() {
         Ok(mut c) => {
-            if let Some(ref boot_digest) = attest_cfg.boot_digest {
+            if let Some(ref boot_digest) = vm_instance_config.boot_digest {
                 let boot_digest = boot_digest
                     .parse()
                     .context("Measurement from config file")?;
@@ -258,16 +281,19 @@ pub fn populate_vm_instance_conf(
 
 // TODO: this should be async, will probably require some tokio magic like
 // `tokio::net::TcpListener` instead of the `TcpListener`
+// TODO: this duplicates code that's now in the propolis lib:
+// `lib/propolis/src/attestation/server.rs`, use that instead
 pub fn run_server(
     log: &slog::Logger,
-    rot_backend: Box<dyn OxideRot + Send + Sync>,
+    helios_rot: Box<dyn DynHeliosRot>,
+    oxide_rot: Box<dyn OxideRot + Send + Sync>,
     listener: TcpListener,
     conf: Arc<Mutex<Option<VmInstanceConf>>>,
 ) -> Result<()> {
     slog::info!(log, "starting attestation server, bound to: {listener:?}");
 
     let mut msg = String::new();
-    let rot = VmInstanceRot::new(rot_backend);
+    let rot = VmInstanceRot::new(helios_rot, oxide_rot);
     for client in listener.incoming() {
         slog::info!(log, "new client connected");
 
@@ -330,12 +356,26 @@ pub fn run_server(
                             Request::Attest(q) => {
                                 slog::debug!(
                                     log,
-                                    "qualifying data received: {q:?}"
+                                    "qualifying data received w/ Attest
+                                    request: {q:?}"
                                 );
                                 let res = tokio::runtime::Handle::current()
                                     .block_on(rot.attest(conf, &q));
                                 match res {
                                     Ok(a) => Response::Attest(a),
+                                    Err(e) => Response::Error(e.to_string()),
+                                }
+                            }
+                            Request::Attest2(q) => {
+                                slog::debug!(
+                                    log,
+                                    "qualifying data received w/ Attest2
+                                    request: {q:?}"
+                                );
+                                let res = tokio::runtime::Handle::current()
+                                    .block_on(rot.attest2(conf, &q));
+                                match res {
+                                    Ok(a) => Response::Attest2(a),
                                     Err(e) => Response::Error(e.to_string()),
                                 }
                             }

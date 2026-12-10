@@ -37,7 +37,7 @@ pub struct Config {
     pub cpuid_profiles: BTreeMap<String, CpuidProfile>,
 
     pub cloudinit: Option<CloudInit>,
-    pub attestation: Option<AttestationConfig>,
+    pub attest: Option<AttestConfig>,
 }
 impl Config {
     pub fn cpuid_profile(&self) -> Option<&CpuidProfile> {
@@ -165,26 +165,56 @@ pub struct CloudInit {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum AttestationBackend {
+pub enum HeliosRotAttestBackend {
+    #[default]
+    Mock,
+    Os,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct HeliosRotAttestConfig {
+    pub backend: HeliosRotAttestBackend,
+
+    // required for mock backend
+    pub cert_chain_path: Option<String>,
+    pub alias_key_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OxideRotAttestBackend {
     #[default]
     Mock,
     Ipcc,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct AttestationConfig {
-    pub backend: AttestationBackend,
+#[serde(rename_all = "kebab-case")]
+pub struct OxideRotAttestConfig {
+    pub backend: OxideRotAttestBackend,
 
-    // qualifying data: minimal for now
+    // mock-only fields
+    pub cert_chain_path: Option<String>,
+    pub log_path: Option<String>,
+    pub alias_key_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct VmInstanceConfig {
     pub instance_uuid: String,
     pub boot_digest: Option<String>,
     pub project_uuid: String,
     pub silo_uuid: String,
+}
 
-    // mock-only fields
-    pub pki_path: Option<String>,
-    pub log_path: Option<String>,
-    pub alias_key_path: Option<String>,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct AttestConfig {
+    pub oxide_rot: OxideRotAttestConfig,
+    pub helios_rot: HeliosRotAttestConfig,
+    pub vm_instance_conf: VmInstanceConfig,
 }
 
 #[derive(Debug, Deserialize)]
