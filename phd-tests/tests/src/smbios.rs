@@ -79,7 +79,7 @@ async fn check_type4_hardware_thread(
 #[phd_testcase]
 async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
     let num_cpus = ctx.default_guest_cpus();
-    let test_topo = CpuTopology::single_socket_smt();
+    let test_topo = CpuTopology::single_socket_zen3_zen5();
 
     let vm = super::launch_test_vm_with_topo(
         ctx,
@@ -94,8 +94,13 @@ async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
 #[phd_testcase]
 async fn guest_smbios_single_socket_no_smt(ctx: &TestCtx) {
     let num_cpus = ctx.default_guest_cpus();
-    let mut test_topo = CpuTopology::single_socket_smt();
+    let mut test_topo = CpuTopology::single_socket_zen3_zen5();
     test_topo.has_smt = false;
+    assert!(
+        test_topo.max_vcpus_sharing_l3.is_multiple_of(2),
+        "single_socket_zen3_zen5 max vCPUs sharing L3 is even"
+    );
+    test_topo.max_vcpus_sharing_l3 /= 2;
 
     // This is unconditional, and you'd think to just make phd_skip!()
     // top-level. It's hard to avoid unused code warnings from the macro

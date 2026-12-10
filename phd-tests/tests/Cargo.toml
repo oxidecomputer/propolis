@@ -17,6 +17,7 @@ chrono.workspace = true
 cpuid_utils.workspace = true
 dropshot.workspace = true
 futures.workspace = true
+hex.workspace = true
 http.workspace = true
 itertools.workspace = true
 linkme.workspace = true

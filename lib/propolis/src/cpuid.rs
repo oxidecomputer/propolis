@@ -54,6 +54,7 @@ pub struct Specializer {
     num_vcpu: NonZeroU16,
     vcpuid: Option<i32>,
     has_smt: bool,
+    max_vcpus_sharing_l3: NonZeroU16,
     cpu_topo_populate: BTreeSet<TopoKind>,
     cpu_topo_clear: BTreeSet<TopoKind>,
 }
@@ -63,6 +64,7 @@ impl Specializer {
             num_vcpu: count,
             vcpuid: None,
             has_smt: false,
+            max_vcpus_sharing_l3: count,
             cpu_topo_populate: BTreeSet::new(),
             cpu_topo_clear: BTreeSet::new(),
         }
@@ -89,6 +91,15 @@ impl Specializer {
         }
 
         Self { has_smt, cpu_topo_populate, ..self }
+    }
+
+    /// Specify cache topology to be used for the specialized [CpuidSet]
+    ///
+    /// Without an explicit cache topology to be specialized for, the resulting
+    /// CPUID leaves will indicate L1/L2 caches shared according to SMT and an
+    /// L3 cache shared across all vCPUs.
+    pub fn with_cache_topo(self, max_vcpus_sharing_l3: NonZeroU16) -> Self {
+        Self { max_vcpus_sharing_l3, ..self }
     }
 
     /// Specify CPU topology types to clear from the specialized [CpuidSet]
@@ -399,12 +410,15 @@ impl Specializer {
                             }
                         } else {
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
-                            let shifted_vcpu = (num_vcpu - 1) << 14;
+                            let max_vcpus_sharing_l3 =
+                                u32::from(self.max_vcpus_sharing_l3.get());
+                            let shifted_vcpu = (max_vcpus_sharing_l3 - 1) << 14;
+
                             if shifted_vcpu & !LEAF4_EAX_VCPU_MASK != 0 {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
                                         leaf,
-                                        value: num_vcpu,
+                                        value: max_vcpus_sharing_l3,
                                         why: Some("too many vCPUs"),
                                     },
                                 );
@@ -535,21 +549,24 @@ impl Specializer {
                             break;
                         }
 
-                        let max_cores_sharing_cache = match cache_level {
+                        let num_sharing_cache = match cache_level {
                             // CacheLevel = Level 1 or Level 2
-                            0b001 | 0b010 => 1,
+                            0b001 | 0b010 => {
+                                if self.has_smt {
+                                    2
+                                } else {
+                                    1
+                                }
+                            }
                             // CacheLevel = Level 3
                             0b011 => {
-                                // This is fraught: Propolis and Nexus have an
-                                // implicit agreement that 8000_001D (and
-                                // 8000_0006) describe Zen 3 to Zen 5-like L3
-                                // caches: 8 cores sharing each L3, times SMT.
-                                // The cache-sharing relationship between
-                                // processors is not well-described in any kind
-                                // of VM configuration, for the time being, but
-                                // this happens to be a common factor across all
-                                // of Milan and Turin.
-                                8
+                                // Clamp only for L3 caches to preserve existing
+                                // 2-way shared L1/L2 for instances that had
+                                // Ext1D, 1 vCPU, and also have has_smt=true.
+                                std::cmp::min(
+                                    u32::from(self.max_vcpus_sharing_l3.get()),
+                                    num_vcpu,
+                                )
                             }
                             other => {
                                 return Err(
@@ -563,15 +580,6 @@ impl Specializer {
                                 );
                             }
                         };
-
-                        let max_num_sharing_cache = if self.has_smt {
-                            max_cores_sharing_cache * 2
-                        } else {
-                            max_cores_sharing_cache
-                        };
-
-                        let num_sharing_cache =
-                            std::cmp::min(max_num_sharing_cache, num_vcpu);
 
                         let shifted_num_sharing_cache =
                             (num_sharing_cache - 1) << 14;

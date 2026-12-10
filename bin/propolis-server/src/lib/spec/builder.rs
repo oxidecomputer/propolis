@@ -447,8 +447,11 @@ mod test {
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
             guest_hv_interface: GuestHypervisorInterface::Bhyve,
             acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
-            topology: VmTopology::new(4, CpuTopology::single_socket_smt())
-                .unwrap(),
+            topology: VmTopology::new(
+                4,
+                CpuTopology::single_socket_zen3_zen5(),
+            )
+            .unwrap(),
         };
 
         SpecBuilder::new(board, cpuid_utils::CpuidSet::default())
@@ -588,7 +591,7 @@ mod test {
 
     #[test]
     fn std_1_clear_rejected() {
-        let mut topo = CpuTopology::single_socket_smt();
+        let mut topo = CpuTopology::single_socket_zen3_zen5();
         topo.topo_leaves.std_1 = TopoAction::Clear;
         specialization_failed(SpecBuilder::with_instance_spec_board(
             board_with(4, topo, vec![]),
@@ -599,8 +602,10 @@ mod test {
     fn non_smt_leaf_b_rejected() {
         // Specializing leaf B without SMT isn't supported, but only matters if
         // the CPUID set actually has a leaf B to specialize.
-        let topo =
-            CpuTopology { has_smt: false, ..CpuTopology::single_socket_smt() };
+        let topo = CpuTopology {
+            has_smt: false,
+            ..CpuTopology::single_socket_zen3_zen5()
+        };
         SpecBuilder::with_instance_spec_board(board_with(4, topo, vec![]))
             .expect("specialization succeeds without leaf B");
 

@@ -6273,6 +6273,7 @@ dependencies = [
  "cpuid_utils",
  "dropshot 0.18.0",
  "futures",
+ "hex",
  "http",
  "itertools 0.13.0",
  "linkme",
