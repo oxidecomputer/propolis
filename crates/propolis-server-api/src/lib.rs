@@ -8,7 +8,7 @@ use dropshot::{
     WebsocketChannelResult, WebsocketConnection,
 };
 use dropshot_api_manager_types::api_versions;
-use propolis_api_types_versions::{latest, v1, v2, v3, v6, v7, v9};
+use propolis_api_types_versions::{latest, v1, v2, v3, v6, v7, v9, v10};
 
 api_versions!([
     // WHEN CHANGING THE API (part 1 of 2):
@@ -22,6 +22,7 @@ api_versions!([
     // |  example for the next person.
     // v
     // (next_int, IDENT),
+    (10, EXT_MSI_DEST_ID),
     (9, CPU_TOPOLOGY),
     (8, ACPI_SHUTDOWN),
     (7, OPENAPI_LINT),
@@ -52,7 +53,7 @@ pub trait PropolisServerApi {
     #[endpoint {
         method = PUT,
         path = "/instance",
-        versions = VERSION_CPU_TOPOLOGY..
+        versions = VERSION_EXT_MSI_DEST_ID..
     }]
     async fn instance_ensure(
         rqctx: RequestContext<Self::Context>,
@@ -61,6 +62,26 @@ pub trait PropolisServerApi {
         HttpResponseCreated<latest::instance::InstanceEnsureResponse>,
         HttpError,
     >;
+
+    #[endpoint {
+        operation_id = "instance_ensure",
+        method = PUT,
+        path = "/instance",
+        versions = VERSION_CPU_TOPOLOGY..VERSION_EXT_MSI_DEST_ID
+    }]
+    async fn instance_ensure_v9(
+        rqctx: RequestContext<Self::Context>,
+        request: TypedBody<v9::api::InstanceEnsureRequest>,
+    ) -> Result<
+        HttpResponseCreated<v1::instance::InstanceEnsureResponse>,
+        HttpError,
+    > {
+        Self::instance_ensure(
+            rqctx,
+            request.map(v10::api::InstanceEnsureRequest::from),
+        )
+        .await
+    }
 
     #[endpoint {
         operation_id = "instance_ensure",
@@ -75,7 +96,7 @@ pub trait PropolisServerApi {
         HttpResponseCreated<v1::instance::InstanceEnsureResponse>,
         HttpError,
     > {
-        Self::instance_ensure(
+        Self::instance_ensure_v9(
             rqctx,
             request.map(v9::api::InstanceEnsureRequest::from),
         )
@@ -165,7 +186,7 @@ pub trait PropolisServerApi {
     #[endpoint {
         method = GET,
         path = "/instance/spec",
-        versions = VERSION_CPU_TOPOLOGY..
+        versions = VERSION_EXT_MSI_DEST_ID..
     }]
     async fn instance_spec_get(
         rqctx: RequestContext<Self::Context>,
@@ -175,6 +196,36 @@ pub trait PropolisServerApi {
     >;
 
     #[endpoint {
+        operation_id = "instance_spec_get",
+        method = GET,
+        path = "/instance/spec",
+        versions = VERSION_CPU_TOPOLOGY..VERSION_EXT_MSI_DEST_ID
+    }]
+    async fn instance_spec_get_v9(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<
+        HttpResponseOk<v9::instance_spec::InstanceSpecGetResponse>,
+        HttpError,
+    > {
+        let v10_response = Self::instance_spec_get(rqctx).await?.0;
+        let v9_response: v9::instance_spec::InstanceSpecGetResponse =
+            v10_response.try_into().map_err(
+                |e: v10::components::board::InvalidV1GuestHypervisorInterface| {
+                    HttpError::for_client_error(
+                        None,
+                        ClientErrorStatusCode::BAD_REQUEST,
+                        format!(
+                            "instance spec cannot be expressed to v9 \
+                             clients: {e}"
+                        ),
+                    )
+                },
+            )?;
+        Ok(HttpResponseOk(v9_response))
+    }
+
+    #[endpoint {
+        operation_id = "instance_spec_get",
         method = GET,
         path = "/instance/spec",
         versions = VERSION_OPENAPI_LINT..VERSION_CPU_TOPOLOGY
@@ -185,7 +236,7 @@ pub trait PropolisServerApi {
         HttpResponseOk<v7::instance_spec::InstanceSpecGetResponse>,
         HttpError,
     > {
-        Ok(Self::instance_spec_get(rqctx)
+        Ok(Self::instance_spec_get_v9(rqctx)
             .await?
             .map(v7::instance_spec::InstanceSpecGetResponse::from))
     }

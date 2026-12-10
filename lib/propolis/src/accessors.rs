@@ -53,6 +53,8 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use thiserror::Error;
+
 use crate::vmm::VmmHdl;
 
 pub trait AccessedResource {
@@ -753,6 +755,14 @@ impl AccessedResource for MsiAccessed {
     }
 }
 
+#[derive(Debug, Error)]
+pub enum MsiAccessorError {
+    #[error("MSI resource disabled")]
+    NoAccess,
+    #[error("Invalid MSI address (0x{0:x})")]
+    InvalidAddr(u64),
+}
+
 // Keep the rest of VmmHdl hidden for the MSI accessor
 pub struct MsiAccessor(Accessor<MsiAccessed>);
 impl MsiAccessor {
@@ -780,13 +790,12 @@ impl MsiAccessor {
     /// Attempt to send an MSI with the resource held by this accessor
     /// hierarchy.  Returns [`Ok`] if valid access to the resource exists,
     /// otherwise [`Err`].
-    pub fn send(&self, addr: u64, msg: u64) -> Result<(), ()> {
-        if let Some(guard) = self.0.access() {
-            guard.lapic_msi(addr, msg).expect("lapic_msi() should succeed");
-            Ok(())
-        } else {
-            Err(())
-        }
+    pub fn send(&self, addr: u64, msg: u64) -> Result<(), MsiAccessorError> {
+        self.0
+            .access()
+            .ok_or(MsiAccessorError::NoAccess)?
+            .lapic_msi(addr, msg)
+            .map_err(|_| MsiAccessorError::InvalidAddr(addr))
     }
 }
 impl std::fmt::Debug for MsiAccessor {

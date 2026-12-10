@@ -445,7 +445,7 @@ mod test {
             cpus: 4,
             memory_mb: 512,
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-            guest_hv_interface: GuestHypervisorInterface::Bhyve,
+            guest_hv_interface: GuestHypervisorInterface::default(),
             acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
             topology: VmTopology::new(
                 4,
@@ -573,7 +573,7 @@ mod test {
             cpus,
             memory_mb: 512,
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-            guest_hv_interface: GuestHypervisorInterface::Bhyve,
+            guest_hv_interface: GuestHypervisorInterface::default(),
             // Providing CPUID entries also keeps this from querying bhyve for
             // defaults, so these tests can run without a VMM.
             cpuid: Some(Cpuid { entries, vendor: CpuidVendor::Amd }),
@@ -595,33 +595,6 @@ mod test {
         topo.topo_leaves.std_1 = TopoAction::Clear;
         specialization_failed(SpecBuilder::with_instance_spec_board(
             board_with(4, topo, vec![]),
-        ));
-    }
-
-    #[test]
-    fn non_smt_leaf_b_rejected() {
-        // Specializing leaf B without SMT isn't supported, but only matters if
-        // the CPUID set actually has a leaf B to specialize.
-        let topo = CpuTopology {
-            has_smt: false,
-            ..CpuTopology::single_socket_zen3_zen5()
-        };
-        SpecBuilder::with_instance_spec_board(board_with(4, topo, vec![]))
-            .expect("specialization succeeds without leaf B");
-
-        let leaf_b = [0, 1]
-            .into_iter()
-            .map(|subleaf| CpuidEntry {
-                leaf: 0xb,
-                subleaf: Some(subleaf),
-                eax: 0,
-                ebx: 0,
-                ecx: 0,
-                edx: 0,
-            })
-            .collect();
-        specialization_failed(SpecBuilder::with_instance_spec_board(
-            board_with(4, topo, leaf_b),
         ));
     }
 }

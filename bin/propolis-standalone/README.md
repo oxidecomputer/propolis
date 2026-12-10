@@ -26,6 +26,17 @@ memory = 1024
 # Override boot order (via communication to OVMF bootrom)
 # boot_order = ["net0", "block0"]
 
+# Assign specific (possibly sparse) IDs to the vCPUs, which bhyve also uses as
+# their APIC IDs. There must be `cpus` entries, including 0. IDs of 255 or
+# above require advertising x2APIC in the CPUID profile and x2APIC-capable
+# bootrom/guest. (default: 0..cpus)
+# vcpu_ids = [0, 1, 256, 257]
+
+# vCPU topology the guest sees via CPUID topology leaves and SMBIOS tables:
+# "single_socket" (one socket of SMT pairs) or "legacy_single_thread_sockets"
+# (vCPU-many single-thread sockets). (default: "single_socket")
+# cpu_topology = "legacy_single_thread_sockets"
+
 [block_dev.alpine_iso]
 type = "file"
 path = "/path/to/alpine-extended-3.12.0-x86_64.iso"

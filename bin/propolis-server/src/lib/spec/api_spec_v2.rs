@@ -98,7 +98,7 @@ mod test {
                 cpus: 4,
                 memory_mb: 512,
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-                guest_hv_interface: GuestHypervisorInterface::Bhyve,
+                guest_hv_interface: GuestHypervisorInterface::default(),
                 // Providing *any* CPUID settings keeps Propolis from querying
                 // bhyve for defaults to use instead, which requires .. byhve
                 // *and* VMM access. Provide a (useless) empty CPUID set so this
