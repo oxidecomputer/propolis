@@ -1116,7 +1116,7 @@ fn generate_bootorder(
 
 fn generate_acpi_tables(
     acpi_variant: acpi::AcpiVariant,
-    num_cpus: u16,
+    apic_ids: &[u32],
     lowmem: usize,
     inventory: &Inventory,
     device_metadata: &DeviceMetadataMap,
@@ -1144,7 +1144,7 @@ fn generate_acpi_tables(
 
     let config = &fwcfg::formats::AcpiConfig {
         acpi_variant,
-        num_cpus,
+        apic_ids,
         pci_window_32,
         pci_window_64: fwcfg::formats::PciWindow::empty(),
         dsdt_generators: &generators,
@@ -1574,7 +1574,7 @@ fn setup_instance(
 
     let acpi_entries = generate_acpi_tables(
         config.main.acpi_variant,
-        cpus,
+        &machine.apic_ids(),
         lowmem,
         &guard.inventory,
         &device_metadata,
