@@ -1120,7 +1120,7 @@ async fn turin_v2_cpu_specialization_1vcpu(ctx: &TestCtx) {
     assert_eq!(ext6_leaves.len(), 1);
     // 8000_0006 EDX reports L3Size in units of 512 KiB
     const EXT6_L3_SIZE: u32 = SINGLE_CPU_L3 / 512 / 1024;
-    ext6_leaves[0].edx &= !0xfff3_0000;
+    ext6_leaves[0].edx &= !0xfffc_0000;
     ext6_leaves[0].edx |= EXT6_L3_SIZE << 18;
 
     let mut cfg = ctx.vm_config_builder("turin_v2_cpu_specialization_1vcpu");
