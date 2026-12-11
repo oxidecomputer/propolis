@@ -463,6 +463,19 @@ impl Specializer {
                         return Err(SpecializeError::MissingVcpuId);
                     };
 
+                    // The defined bits in leaf B EAX and EBX agree across Intel
+                    // and AMD, but the exact names differ.
+                    //
+                    // From Intel:
+                    // * EAX[4:0] is SHIFT_COUNT,
+                    // * EBX[15:0] is NEXT_LEVEL_NUM_LP
+                    //
+                    // From AMD, subleaves are documented individually:
+                    // * EAX[4:0] - ThreadMaskWidth (ECX=0 SMT / Thread Level)
+                    //            - CoreMaskWidth   (ECX=1 Core / Package Level)
+                    // * EBX[15:0] - NumLogProc
+                    //
+
                     // Subleaf 0 is the "Logical Processor" (thread) level:
                     // EAX indicates the number of bits in an APIC ID shared
                     // by threads on the same core and EBX, the number of
@@ -470,8 +483,21 @@ impl Specializer {
                     //
                     // Without SMT, there's one thread per core and nothing
                     // to shift off.
-                    let (smt_shift, threads_per_core) =
-                        if self.has_smt { (1, 2) } else { (0, 1) };
+                    let (smt_shift, threads_per_core) = if self.has_smt {
+                        (1, 2)
+                    } else {
+                        // Note that setting smt_shift=0 here means that
+                        // leaf B.0 EAX will be all-zero. The APM and SDM both
+                        // say that querying an invalid leaf returns EAX=0, but
+                        // neither document says that EAX=0 itself implies an
+                        // invalid leaf. The SDM *does* state that EBX[15:0]=0
+                        // implies an invalid leaf.
+                        //
+                        // For AMD's part, PPRs and CPUID dumps online agree
+                        // about hardware behavior: if SMT is disabled, subleaf
+                        // 0 returns 0 for `smt_shift`.
+                        (0, 1)
+                    };
                     set.insert(
                         CpuidIdent::subleaf(leaf, 0),
                         CpuidValues {
@@ -506,9 +532,12 @@ impl Specializer {
                     )?;
 
                     // Queries with ecx beyond the defined leaves get all-zeroes
+                    // in EAX, EBX, and ECX[15:8] to indicate an invalid subleaf
+                    // and terminate the topology enumeration. But we still echo
+                    // the queried subleaf in ECX[7:0] and x2APIC ID in EDX.
                     set.insert(
                         CpuidIdent::subleaf(leaf, 2),
-                        CpuidValues::default(),
+                        CpuidValues { eax: 0, ebx: 0, ecx: 2, edx: vcpuid },
                     )?;
                 }
                 TopoKind::Std1F => {
