@@ -217,31 +217,6 @@ impl Specializer {
         // `num_vcpu` unless the vCPU IDs are sparse.
         let apic_id_span = self.apic_id_span();
 
-        // The number of logical processors the guest should see. If we
-        // indicate that SMT is enabled, then vCPUs are presented as pairs
-        // of sibling threads on vproc-many processors.
-        let num_vproc = if self.has_smt {
-            // If vCPUs are not even but we're asked to indicate SMT, we'll have
-            // one leftover core which won't have an SMT sibling. We should
-            // reject this situation, but we're in a bit of a pickle: guests are
-            // set up with `has_smt: true`, with no even-vCPUs constraint, which
-            // seems to have been OK in practice due to #940.
-            //
-            // One remaining question here is: what topology information is
-            // communicated for a single-processor system?  There have not been
-            // single-processor x86 systems since at *least* Zen, so there's no
-            // hardware to compare against here.
-            if num_vcpu == 1 {
-                // Round up to one virtual processor and hope that guest OSes
-                // handle this cleanly.
-                1
-            } else {
-                num_vcpu >> 1
-            }
-        } else {
-            num_vcpu
-        };
-
         for topo in self.cpu_topo_populate.union(&self.cpu_topo_clear) {
             let leaf = *topo as u32;
 
@@ -388,22 +363,28 @@ impl Specializer {
                     // processor cores in the package. This is constant for all
                     // valid subleaves.
 
+                    // Leaf 1 EBX[23:16] reports the maximum number of
+                    // addressable IDs for logical CPUs in this package, while
+                    // leaf 4 EAX[31:26] reports the same but for physical cores
+                    // in the package (zero-based). Again, we want this to cover
+                    // the whole (possibly sparse) span of APIC IDs.
+                    //
+                    // When SMT is enabled, sibling threads in a core differ in
+                    // their APIC IDs in just the last bit. We currently enforce
+                    // sparse APIC ID layouts with SMT always provide sibling
+                    // threads in pairs (2n, 2n + 1) but legacy layouts always
+                    // provided `has_smt: true` even with odd vCPU counts.
+                    // To cope with that we round up leaving a final core with
+                    // a single thread, e.g. vCPUs {0, 1, 2} => cores {0, 1}.
+                    let threads_per_core = if self.has_smt { 2 } else { 1 };
+                    let cores = apic_id_span.div_ceil(threads_per_core);
+
                     // Bits 31-26 can only express up to 64 cores. Hardware
                     // with more cores than that saturates the field, and OSes
                     // consult leaf B (or 1F) for the real topology instead;
                     // leaf 4's count is only a fallback for when those are
                     // absent. Do the same here.
-                    const LEAF4_MAX_VPROC: u32 = 0b100_0000;
-                    if num_vproc == 0 {
-                        return Err(SpecializeError::IncompatibleTopology {
-                            leaf,
-                            value: num_vcpu,
-                            why: Some(
-                                "Cannot specialize CPUID leaf 4 \
-                                 for 0 processor VM",
-                            ),
-                        });
-                    }
+                    const LEAF4_MAX_CORES: u32 = 0b100_0000;
 
                     // Cache types come in any order, but type 0 means there are
                     // no more caches, so iterate and adjust as needed until we
@@ -436,8 +417,7 @@ impl Specializer {
                         // The processor count is encoded as one less than the
                         // real count (e.g. 0x3f is 64 processors, 0x00 is 1
                         // processor)
-                        subleaf.eax |=
-                            (num_vproc.min(LEAF4_MAX_VPROC) - 1) << 26;
+                        subleaf.eax |= (cores.min(LEAF4_MAX_CORES) - 1) << 26;
 
                         // L1/L2 shared by SMT siblings, L3 shared by whole VM.
                         //
@@ -1045,6 +1025,39 @@ mod test {
     }
 
     #[test]
+    fn leaf_4_core_count() {
+        // (num_vcpu, has_smt, max_vcpuid, expected cores)
+        let cases = [
+            (1, false, None, 1),
+            (1, true, None, 1),
+            (4, false, None, 4),
+            (4, true, None, 2),
+            (3, true, None, 2),
+            (4, false, Some(6), 7),
+            (4, true, Some(6), 4),
+            (4, true, Some(257), 64),
+        ];
+        for (num_vcpu, has_smt, max_vcpuid, cores) in cases {
+            let set = specialize_smt_topo(
+                CpuidVendor::Intel,
+                num_vcpu,
+                has_smt,
+                max_vcpuid,
+                [TopoKind::Std4].into_iter(),
+                0,
+            );
+            for subleaf in 0..2 {
+                let leaf4 = set.get(CpuidIdent::subleaf(4, subleaf)).unwrap();
+                assert_eq!(
+                    (leaf4.eax >> 26) + 1,
+                    cores,
+                    "{num_vcpu} {has_smt} {max_vcpuid:?} subleaf {subleaf}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ext8_nc_is_12_bits() {
         // 8000_0008 ECX from a 384-thread EPYC 9965 (NC[11:0] = 383,
         // ApicIdSize = 9), and PerfTscSize (ECX[17:16]) to check that bits
@@ -1135,11 +1148,14 @@ mod test {
                             // Intel: Std4 also encodes a processor count
                             let leaf4 =
                                 set.get(CpuidIdent::subleaf(0x4, 1)).unwrap();
-                            let vproc =
-                                if has_smt { num_vcpu / 2 } else { num_vcpu };
+                            let cores = if has_smt {
+                                num_vcpu.div_ceil(2)
+                            } else {
+                                num_vcpu
+                            };
                             assert_eq!(
                                 (leaf4.eax >> 26) + 1,
-                                u32::from(vproc.min(64))
+                                u32::from(cores.min(64))
                             );
                             continue;
                         }
