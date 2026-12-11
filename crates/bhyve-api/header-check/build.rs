@@ -87,10 +87,6 @@ fn main() {
         "VMM_PATH_PREFIX" => true,
         "VMM_CTL_PATH" => true,
 
-        // This was recently hidden from userspace.
-        // We expose our own copy for now for us as a constraint.
-        "VM_MAXCPU" => true,
-
         // Do not bother checking the version definition define if we are
         // assuming the source is from a different version.
         "VMM_CURRENT_INTERFACE_VERSION"

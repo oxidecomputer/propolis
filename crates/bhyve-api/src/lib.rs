@@ -541,6 +541,10 @@ unsafe fn ioctl(
 #[repr(u32)]
 #[derive(Copy, Clone)]
 pub enum ApiVersion {
+    /// Add support for 15-bit Extended MSI Destination ID enlightenment
+    /// and bump `VM_MAXCPU` to 512.
+    V21 = 21,
+
     /// Adjust some ioctls and repurpose `VM_SET_X2APIC_STATE` in support of
     /// generally guest-usable x2APICs.
     V20 = 20,
@@ -598,7 +602,7 @@ pub enum ApiVersion {
 }
 impl ApiVersion {
     pub const fn current() -> Self {
-        Self::V20
+        Self::V21
     }
 }
 
