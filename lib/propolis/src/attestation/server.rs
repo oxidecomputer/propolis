@@ -13,8 +13,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex as TokioMutex};
 use tokio::task::JoinHandle;
 
+use helios_rot::HeliosRotSledAgent;
 use oxide_rot::sled_agent::OxideRotSledAgent;
-use oxide_rot::OxideRot;
 
 use vm_attest::VmInstanceConf;
 
@@ -226,20 +226,20 @@ impl AttestationSock {
                 }
             };
 
-            let response = match request {
-                vm_attest::Request::Attest(q) => {
-                    slog::debug!(log, "qualifying data received: {q:?}");
+            let conf = {
+                let guard = vm_conf.lock().unwrap();
+                guard.to_owned()
+            };
 
-                    let conf = {
-                        let guard = vm_conf.lock().unwrap();
-                        guard.to_owned()
-                    };
+            let response = match conf {
+                Some(conf) => {
+                    info!(log, "vm conf is ready = {:?}", conf);
 
-                    match conf {
-                        Some(conf) => {
-                            info!(log, "vm conf is ready = {:?}", conf);
+                    let rot_guard = rot.lock().await;
 
-                            let rot_guard = rot.lock().await;
+                    match request {
+                        vm_attest::Request::Attest(q) => {
+                            slog::debug!(log, "qualifying data received: {q:?}");
 
                             match rot_guard.attest(&conf, &q).await {
                                 Ok(a) => vm_attest::Response::Attest(a),
@@ -248,16 +248,24 @@ impl AttestationSock {
                                 }
                             }
                         }
+                        vm_attest::Request::Attest2(q) => {
+                            slog::debug!(log, "qualifying data received: {q:?}");
 
-                        // The VM conf isn't ready yet.
-                        None => {
-                            info!(log, "vm conf is NOT ready");
-                            let response = vm_attest::Response::Error(
-                                "VmInstanceConf not ready".to_string(),
-                            );
-                            response
+                            match rot_guard.attest2(&conf, &q).await {
+                                Ok(a) => vm_attest::Response::Attest2(a),
+                                Err(e) => {
+                                    vm_attest::Response::Error(e.to_string())
+                                }
+                            }
                         }
                     }
+                }
+                None => {
+                    info!(log, "vm conf is NOT ready");
+
+                    vm_attest::Response::Error(
+                        "VmInstanceConf not ready".to_string(),
+                    )
                 }
             };
 
@@ -311,10 +319,13 @@ impl AttestationSock {
         info!(log, "attestation server running");
 
         // Attestation requests get to the RoT via sled-agent API endpoints.
-        let ox_attest: Box<dyn OxideRot + Send + Sync> =
-            Box::new(OxideRotSledAgent::new(sa_addr, &log));
-        let rot =
-            Arc::new(TokioMutex::new(vm_attest::VmInstanceRot::new(ox_attest)));
+        // `SledAgentClient::new` now returns the error it previously unwrapped
+        let helios_rot = HeliosRotSledAgent::new(sa_addr, &log).unwrap();
+        let oxide_rot = OxideRotSledAgent::new(sa_addr, &log);
+        let rot = Arc::new(TokioMutex::new(vm_attest::VmInstanceRot::new(
+            Box::new(helios_rot),
+            Box::new(oxide_rot),
+        )));
 
         let vm_conf = Arc::new(Mutex::new(None));
 

@@ -97,8 +97,9 @@ crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "02ea7e803
 crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "02ea7e803d8ff6ce8faaead0a99fa75721233cca" }
 
 # Attestation
-oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "103292cacdcbae2912f49096ee2068c219fae2cc", default-features = false }
-vm-attest = { git = "https://github.com/oxidecomputer/vm-attest", rev = "02edd27d4a8c8dd946d879462f46f5bf5d4c244a" }
+helios-rot = { git = "https://github.com/oxidecomputer/helios-rot", rev = "569ec783164c40cbe3873333f127a31e4e83611d", default-features = false }
+oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "fb090afdd7d153bd32f6bdc79706ef86f132f83e", default-features = false }
+vm-attest = { git = "https://github.com/oxidecomputer/vm-attest", rev = "fd05f555465c857b3b85e539ddcd8aaf9ffe3b4c" }
 
 # External dependencies
 acpi_tables = { git = 'https://github.com/oxidecomputer/acpi_tables.git', tag = "v0.2.1-oxide.1" }
