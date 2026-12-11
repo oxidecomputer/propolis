@@ -1225,6 +1225,22 @@ fn setup_instance(
         );
     }
 
+    // With SMT enabled, guests will see each core as having two threads
+    // distinguished by the low bit of their APIC IDs. With `cpus / 2` cores
+    // reported in SMBIOS and CPUID, ensure each sibling pair is present
+    // to remain consistent.
+    if has_smt {
+        if let Some(id) =
+            vcpu_ids.iter().find(|&&id| !vcpu_ids.contains(&(id ^ 1)))
+        {
+            anyhow::bail!(
+                "SMT requires vCPU IDs come in sibling pairs (2n, 2n+1): \
+                 vCPU {id} is missing its sibling {}",
+                id ^ 1
+            );
+        }
+    }
+
     if !cpus.is_multiple_of(sockets) {
         anyhow::bail!(
             "vCPUs do not evenly divide into sockets: {} % {} != 0",

@@ -32,7 +32,8 @@ memory = 1024
 
 # Assign specific (possibly sparse) IDs to the vCPUs, which bhyve also uses as
 # their APIC IDs. There must be `cpus` entries, including 0 (default: 0..cpus)
-# Sparse IDs require cpu_topology = "single_socket".
+# Sparse IDs require cpu_topology = "single_socket", and since that enables SMT,
+# IDs must come in sibling pairs (2n, 2n+1).
 # vcpu_ids = [0, 1, 128, 129]
 
 [block_dev.alpine_iso]

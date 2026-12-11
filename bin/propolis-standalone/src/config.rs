@@ -67,7 +67,8 @@ pub struct Main {
     /// must include 0. bhyve uses a vCPU's ID as its APIC ID, so sparse IDs
     /// (e.g. `[0, 1, 128, 129]`) can be used to test guest handling of
     /// non-contiguous APIC IDs. Sparse IDs require the `single_socket` CPU
-    /// topology. IDs must currently be below 255, since higher APIC IDs
+    /// topology, which enables SMT and thus vCPUs must come in sibling pairs
+    /// (2n, 2n+1). IDs must currently be below 255, since higher APIC IDs
     /// require x2APIC MADT entries, which aren't yet supported.
     ///
     /// Default: `0..cpus`
