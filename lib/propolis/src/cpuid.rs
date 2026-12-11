@@ -202,8 +202,10 @@ impl Specializer {
 
     fn fix_cpu_topo(&self, set: &mut CpuidSet) -> Result<(), SpecializeError> {
         // APM volume 3, "CPUID Fn8000_0008_ECX Size Identifiers". Mask of both
-        // ApicIdSize and NC.
-        const EXT8_ECX_TOPO_FIELDS_MASK: u32 = 0x00_00_f0_ff;
+        // ApicIdSize and NC. Note that starting with AMD Family 1Ah (Turin),
+        // NC was widened from ECX[7:0] to ECX[11:0] to accomodate Dense Turin
+        // parts with more than 256 threads.
+        const EXT8_ECX_TOPO_FIELDS_MASK: u32 = 0x00_00_ff_ff;
         // APM volume 3, "CPUID Fn8000_001D_EAX_x[N:0] Cache Properties". Mask
         // of NumSharingCache.
         const EXT1D_EAX_NUM_SHARING_CACHE_MASK: u32 = 0x03_ff_c0_00;
@@ -553,12 +555,13 @@ impl Specializer {
                         .get_mut(ext_features)
                         .expect("leaf to specialize exists");
                     ext_8h.ecx &= !EXT8_ECX_TOPO_FIELDS_MASK;
-                    // NC (ECX[7:0]) is the number of threads in the package
-                    // minus one, so it can describe at most 256. Beyond that,
-                    // saturate it: guests derive the APIC ID layout from
-                    // ApicIdSize below when it is non-zero, and prefer leaf B
-                    // over this leaf entirely when it is present.
-                    ext_8h.ecx |= num_vcpu.min(0x100) - 1;
+                    // NC (ECX[11:0]) is the number of threads in the package
+                    // minus one. Previously an 8-bit field, with Dense Turin
+                    // this was extended to 12 bits. Guests presumably tolerate
+                    // this and derive the APIC ID layout from ApicIdSize below
+                    // when it is non-zero, and prefer leaf B over this leaf
+                    // entirely when it is present.
+                    ext_8h.ecx |= num_vcpu.min(0x1000) - 1;
                     // Like leaf B's core shift, this must cover the whole range
                     // of (possibly sparse) APIC IDs, not just the vCPU count.
                     let apic_id_size = self.apic_id_width();
@@ -1042,6 +1045,40 @@ mod test {
     }
 
     #[test]
+    fn ext8_nc_is_12_bits() {
+        // 8000_0008 ECX from a 384-thread EPYC 9965 (NC[11:0] = 383,
+        // ApicIdSize = 9), and PerfTscSize (ECX[17:16]) to check that bits
+        // outside the topology fields are left alone.
+        const PERF_TSC_SIZE: u32 = 0x0003_0000;
+        const TEST_ECX: u32 = PERF_TSC_SIZE | 0x917f;
+
+        let mut base = base_set(CpuidVendor::Amd);
+        base.get_mut(CpuidIdent::leaf(0x8000_0008)).unwrap().ecx = TEST_ECX;
+        let ext8_ecx =
+            |set: CpuidSet| set.get(CpuidIdent::leaf(0x8000_0008)).unwrap().ecx;
+
+        for (num_vcpu, ecx) in [
+            (4, PERF_TSC_SIZE | (2 << 12) | 3),
+            (384, PERF_TSC_SIZE | (9 << 12) | 383),
+        ] {
+            let set = Specializer::new(NonZeroU16::new(num_vcpu).unwrap())
+                .with_vcpuid(0)
+                .with_cpu_topo(true, [TopoKind::Ext8].into_iter())
+                .execute(base.clone())
+                .unwrap();
+            assert_eq!(ext8_ecx(set), ecx, "{num_vcpu} vCPUs");
+        }
+
+        // Make sure we clear extended NC bits too
+        let set = Specializer::new(NonZeroU16::new(4).unwrap())
+            .with_vcpuid(0)
+            .clear_cpu_topo([TopoKind::Ext8].into_iter())
+            .execute(base)
+            .unwrap();
+        assert_eq!(ext8_ecx(set), PERF_TSC_SIZE);
+    }
+
+    #[test]
     fn large_vcpu_counts() {
         for vendor in VENDORS {
             for (num_vcpu, core_shift) in
@@ -1110,10 +1147,7 @@ mod test {
                         // AMD: Ext8, Ext1E
                         let ext8 =
                             set.get(CpuidIdent::leaf(0x8000_0008)).unwrap();
-                        assert_eq!(
-                            (ext8.ecx & 0xff) + 1,
-                            u32::from(num_vcpu.min(256))
-                        );
+                        assert_eq!((ext8.ecx & 0xfff) + 1, u32::from(num_vcpu));
                         assert_eq!((ext8.ecx >> 12) & 0xf, core_shift);
 
                         let ext1e =
