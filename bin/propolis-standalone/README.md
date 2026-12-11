@@ -26,6 +26,16 @@ memory = 1024
 # Override boot order (via communication to OVMF bootrom)
 # boot_order = ["net0", "block0"]
 
+# The vCPU topology to expose to the guest:
+# - single_socket: all vCPUs in one socket with SMT enabled (default)
+# - legacy_single_thread_sockets: each vCPU as a separate socket with SMT disabled
+
+# Assign specific (possibly sparse) IDs to the vCPUs, which bhyve also uses as
+# their APIC IDs. There must be `cpus` entries, including 0 (default: 0..cpus)
+# Sparse IDs require cpu_topology = "single_socket", and since that enables SMT,
+# IDs must come in sibling pairs (2n, 2n+1).
+# vcpu_ids = [0, 1, 128, 129]
+
 [block_dev.alpine_iso]
 type = "file"
 path = "/path/to/alpine-extended-3.12.0-x86_64.iso"
