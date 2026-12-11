@@ -185,13 +185,6 @@ impl Specializer {
             }
         }
 
-        // logical CPU count (if SMT is enabled)
-        if self.has_smt {
-            if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
-                ent.edx |= 0x1 << 28;
-            }
-        }
-
         Ok(set)
     }
 
@@ -334,16 +327,30 @@ impl Specializer {
 
             match topo {
                 TopoKind::Std1 => {
-                    let Some(ent) = set.get_mut(CpuidIdent::leaf(leaf)) else {
-                        // It is weird, but not necessarily illegal, to not have
-                        // a CPUID leaf 1?
-                        continue;
-                    };
+                    let ent = set
+                        .get_mut(CpuidIdent::leaf(leaf))
+                        .expect("leaf to specialize exists");
+
                     const LEAF1_EDX_HTT: u32 = 1 << 28;
                     const LEAF1_EBX_LPROC_MASK: u32 = 0xff << 16;
 
-                    // EDX.HTT[28] must be set to indicate EBX[23:16] is valid
-                    // (regardless of SMT).
+                    // The "HTT" bit, which some documents have in the past called
+                    // "Hyper-Threading Technology". It turns out this bit actually has
+                    // almost nothing to do with HyperThreading or SMT generally - it
+                    // instead communicates if the package *might* support more than one
+                    // logical processor. Both the SDM and APM indicate that EBX[23:16]
+                    // is only valid if the HTT bit is set.
+                    //
+                    // This is functionally always set: even with `!has_smt` or
+                    // `num_vcpu == 1`, an operating system can discover that there
+                    // is only one logical processor in many ways, including via
+                    // leaf 1's LogicalProcessorCount being one.
+                    //
+                    // A guest may instead refer to the extended topology leaves (StdB,
+                    // Std1F, Ext26) to determine SMT/Thread levels. Not to mention,
+                    // if a processor does *not* have SMT enabled, other leaves (Std4,
+                    // Ext1E) will instead simply read as L1/L2 caches inhabited by one
+                    // core, rather than two.
                     ent.edx |= LEAF1_EDX_HTT;
                     // EBX[23:16] - Maximum number of addressable IDs for logical
                     // CPUs in this package, covering the span of their APIC IDs
