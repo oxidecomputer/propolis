@@ -109,6 +109,18 @@ impl Specializer {
         }
     }
 
+    /// The number of bits needed to identify a vCPU within its package. This is
+    /// the minimum number of bits needed to address [`Self::apic_id_span()`],
+    /// with at least one bit for the thread level if SMT is enabled.
+    fn apic_id_width(&self) -> u32 {
+        let width = self.apic_id_span().next_power_of_two().trailing_zeros();
+        if self.has_smt {
+            width.max(1)
+        } else {
+            width
+        }
+    }
+
     /// Specify CPU topology types to render into the specialized [CpuidSet]
     ///
     /// Without an explicit CPU topology to be specialized for, the resulting
@@ -508,19 +520,11 @@ impl Specializer {
                         },
                     )?;
 
-                    // TODO: Not wholly clear if we should just set this to
-                    // `ceil(log2(num_vcpu))` (which should guarantee that the
-                    // VM is conceptually one socket) or set this to 7 or 8 like
-                    // a "normal" processor.
-                    //
-                    // Go with at least 8 for now, widened as needed to cover
-                    // all of the (possibly sparse) APIC IDs. Otherwise vCPUs
-                    // with APIC IDs past the shift (e.g. 256 and above with a
-                    // shift of 8) would appear to be in a different package.
-                    // EBX[15:0] (the logical processor count at this level) is
-                    // wide enough for any vCPU count we could have.
-                    let core_shift = 8u32
-                        .max(u32::BITS - (apic_id_span - 1).leading_zeros());
+                    // Subleaf 1 is the "Core" level: EAX indicates the number
+                    // of bits in an APIC ID shared by cores within a package.
+                    // This is also the last level described by this leaf and
+                    // so covers the whole range of (possibly sparse) APIC IDs.
+                    let core_shift = self.apic_id_width();
                     set.insert(
                         CpuidIdent::subleaf(leaf, 1),
                         CpuidValues {
@@ -557,8 +561,7 @@ impl Specializer {
                     ext_8h.ecx |= num_vcpu.min(0x100) - 1;
                     // Like leaf B's core shift, this must cover the whole range
                     // of (possibly sparse) APIC IDs, not just the vCPU count.
-                    let apic_id_size =
-                        apic_id_span.next_power_of_two().trailing_zeros();
+                    let apic_id_size = self.apic_id_width();
                     if apic_id_size > 0b1111 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
@@ -869,7 +872,7 @@ mod test {
                 implicit.is_equivalent_to(&explicit).unwrap();
                 assert_eq!(
                     topo(vendor, &explicit),
-                    (id as u32, 8, id as u32, 4),
+                    (id as u32, 2, id as u32, 4),
                     "{vendor} vCPU {id}"
                 );
             }
@@ -960,6 +963,54 @@ mod test {
                     assert_eq!(smt.ebx, threads);
                     assert_eq!((smt.ecx >> 8) & 0xff, 1);
                     assert_eq!(smt.edx, id as u32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn apic_id_width_is_minimal() {
+        // (num_vcpu, has_smt, max_vcpuid, expected width)
+        let cases = [
+            (1, false, None, 0),
+            (1, true, None, 1),
+            (2, false, None, 1),
+            (2, true, None, 1),
+            (4, true, None, 2),
+            (6, true, None, 3),
+            (4, true, Some(6), 3),
+            (4, true, Some(257), 9),
+        ];
+        for vendor in VENDORS {
+            let topo_leaves = match vendor {
+                CpuidVendor::Amd => {
+                    [TopoKind::Std1, TopoKind::StdB, TopoKind::Ext8].as_slice()
+                }
+                CpuidVendor::Intel => {
+                    [TopoKind::Std1, TopoKind::StdB].as_slice()
+                }
+            };
+            for (num_vcpu, has_smt, max_vcpuid, width) in cases {
+                let set = specialize_smt_topo(
+                    vendor,
+                    num_vcpu,
+                    has_smt,
+                    max_vcpuid,
+                    topo_leaves.iter().copied(),
+                    0,
+                );
+                let leafb = set.get(CpuidIdent::subleaf(0xb, 1)).unwrap();
+                assert_eq!(
+                    leafb.eax, width,
+                    "{vendor} {num_vcpu} {has_smt} {max_vcpuid:?}"
+                );
+                if vendor.is_amd() {
+                    let ext8 = set.get(CpuidIdent::leaf(0x8000_0008)).unwrap();
+                    assert_eq!(
+                        (ext8.ecx >> 12) & 0xf,
+                        width,
+                        "{vendor} {num_vcpu} {has_smt} {max_vcpuid:?}"
+                    );
                 }
             }
         }
