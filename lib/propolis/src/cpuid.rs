@@ -316,6 +316,7 @@ impl Specializer {
 
             match topo {
                 TopoKind::Std1 => {
+                    let vendor = set.vendor();
                     let ent = set
                         .get_mut(CpuidIdent::leaf(leaf))
                         .expect("leaf to specialize exists");
@@ -344,8 +345,18 @@ impl Specializer {
                     // EBX[23:16] - Maximum number of addressable IDs for logical
                     // CPUs in this package, covering the span of their APIC IDs
                     // (saturated to 255).
+                    //
+                    // On Intel, the addressable IDs are reported as powers-of-2
+                    // (e.g., a 6-core, 12 thread would report 16 here). AMD
+                    // refers to this field as LogicalProcessorCount and reports
+                    // the actual count.
+                    let lproc = if vendor.is_intel() {
+                        1 << self.apic_id_width()
+                    } else {
+                        apic_id_span
+                    };
                     ent.ebx &= !LEAF1_EBX_LPROC_MASK;
-                    ent.ebx |= apic_id_span.min(0xff) << 16;
+                    ent.ebx |= lproc.min(0xff) << 16;
                 }
                 TopoKind::Std4 => {
                     // Leaf 4 is reserved by AMD, but Intel includes some
@@ -373,11 +384,11 @@ impl Specializer {
                     // their APIC IDs in just the last bit. We currently enforce
                     // sparse APIC ID layouts with SMT always provide sibling
                     // threads in pairs (2n, 2n + 1) but legacy layouts always
-                    // provided `has_smt: true` even with odd vCPU counts.
-                    // To cope with that we round up leaving a final core with
-                    // a single thread, e.g. vCPUs {0, 1, 2} => cores {0, 1}.
-                    let threads_per_core = if self.has_smt { 2 } else { 1 };
-                    let cores = apic_id_span.div_ceil(threads_per_core);
+                    // provided `has_smt: true` even with odd vCPU counts. But
+                    // since this field is not a direct count but rather the
+                    // _addressable_ IDs, we're dealing with powers-of-two.
+                    let smt_width = u32::from(self.has_smt);
+                    let cores = 1u32 << (self.apic_id_width() - smt_width);
 
                     // Bits 31-26 can only express up to 64 cores. Hardware
                     // with more cores than that saturates the field, and OSes
@@ -433,8 +444,11 @@ impl Specializer {
                             }
                         } else {
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
+                            // Like the core count, this is a number of
+                            // addressable IDs, which hardware reports as a
+                            // power of two.
                             let max_vcpus_sharing_l3 =
-                                self.max_vcpus_sharing_l3();
+                                self.max_vcpus_sharing_l3().next_power_of_two();
                             let shifted_vcpu = (max_vcpus_sharing_l3 - 1) << 14;
                             if shifted_vcpu & !LEAF4_EAX_VCPU_MASK != 0 {
                                 return Err(
@@ -838,6 +852,18 @@ mod test {
         (leaf1.ebx >> 24, leafb.eax, leafb.edx, ((l3.eax >> 14) & 0xfff) + 1)
     }
 
+    /// The number of APIC IDs the vendor's cache leaf reports sharing an L3
+    /// shared by `n` vCPUs.
+    fn expected_l3_sharing(vendor: CpuidVendor, n: u32) -> u32 {
+        if vendor.is_intel() {
+            // Intel Leaf 4 reports power-of-two addressable IDs
+            n.next_power_of_two()
+        } else {
+            // AMD Ext1D reports the count directly
+            n
+        }
+    }
+
     /// The number of low APIC ID bits a guest masks off to find the vCPUs
     /// sharing a cache shared by `sharing` APIC IDs.
     fn sharing_bits(sharing: u32) -> u32 {
@@ -871,7 +897,11 @@ mod test {
                 let set = specialize(vendor, 4, Some(6), id);
                 let (_, _, x2apic_id, l3_sharing) = topo(vendor, &set);
 
-                assert_eq!(l3_sharing, 7, "{vendor} vCPU {id}");
+                assert_eq!(
+                    l3_sharing,
+                    expected_l3_sharing(vendor, 7),
+                    "{vendor} vCPU {id}"
+                );
                 assert_eq!(
                     x2apic_id >> sharing_bits(l3_sharing),
                     0,
@@ -899,7 +929,11 @@ mod test {
 
                 // ...and without an explicit cache topology, sharing one L3
                 // spanning all their APIC IDs.
-                assert_eq!(l3_sharing, 258, "{vendor} vCPU {id}");
+                assert_eq!(
+                    l3_sharing,
+                    expected_l3_sharing(vendor, 258),
+                    "{vendor} vCPU {id}"
+                );
                 assert_eq!(
                     x2apic_id >> sharing_bits(l3_sharing),
                     0,
@@ -1001,25 +1035,35 @@ mod test {
 
     #[test]
     fn leaf_1_logical_processor_count() {
-        // (num_vcpu, max_vcpuid, expected EBX[23:16])
+        // Intel and AMD slightly differ in how Leaf 1 EBX[23:16] is
+        // interpreted:
+        //   Intel: Max Addressable IDs as power-of-two
+        //   AMD: The actual count
+        // e.g., for a 6-core, 12 thread, Intel returns 16 and AMD 12.
+        // Both saturate at 0xff.
+        //
+        // (num_vcpu, has_smt, max_vcpuid, expected AMD, expected Intel)
         let cases = [
-            (1, None, 1),
-            (4, None, 4),
-            (4, Some(129), 130),
-            (4, Some(257), 0xff),
-            (300, None, 0xff),
-            (300, Some(511), 0xff),
+            (1, false, None, 1, 1),
+            (1, true, None, 1, 2),
+            (4, true, None, 4, 4),
+            (6, true, None, 6, 8),
+            (12, true, None, 12, 16),
+            (4, true, Some(129), 130, 0xff),
+            (4, false, Some(257), 0xff, 0xff),
+            (300, false, None, 0xff, 0xff),
+            (300, true, Some(511), 0xff, 0xff),
         ];
         for vendor in VENDORS {
-            for (num_vcpu, max_vcpuid, count) in cases {
-                for has_smt in [true, false] {
-                    let set = specialize_smt(
-                        vendor, num_vcpu, has_smt, max_vcpuid, 0,
-                    );
-                    let leaf1 = set.get(CpuidIdent::leaf(1)).unwrap();
-                    assert_ne!(leaf1.edx & (1 << 28), 0, "HTT must be set");
-                    assert_eq!((leaf1.ebx >> 16) & 0xff, count);
-                }
+            for (num_vcpu, has_smt, max_vcpuid, amd, intel) in cases {
+                let set =
+                    specialize_smt(vendor, num_vcpu, has_smt, max_vcpuid, 0);
+                let leaf1 = set.get(CpuidIdent::leaf(1)).unwrap();
+                let count = if vendor.is_intel() { intel } else { amd };
+                let case =
+                    format!("{vendor} {num_vcpu} {has_smt} {max_vcpuid:?}");
+                assert_ne!(leaf1.edx & (1 << 28), 0, "HTT must be set: {case}");
+                assert_eq!((leaf1.ebx >> 16) & 0xff, count, "{case}");
             }
         }
     }
@@ -1033,7 +1077,9 @@ mod test {
             (4, false, None, 4),
             (4, true, None, 2),
             (3, true, None, 2),
-            (4, false, Some(6), 7),
+            (6, false, None, 8),
+            (12, true, None, 8),
+            (4, false, Some(6), 8),
             (4, true, Some(6), 4),
             (4, true, Some(257), 64),
         ];
@@ -1141,22 +1187,19 @@ mod test {
                         // Next the vendor-specific cache topology leaves:
                         // Std4 (Intel), Ext1D (AMD)
                         let (_, _, x2apic_id, l3_sharing) = topo(vendor, &set);
-                        assert_eq!(l3_sharing, u32::from(num_vcpu),);
+                        assert_eq!(
+                            l3_sharing,
+                            expected_l3_sharing(vendor, u32::from(num_vcpu))
+                        );
                         assert_eq!(x2apic_id >> sharing_bits(l3_sharing), 0,);
 
                         if vendor.is_intel() {
-                            // Intel: Std4 also encodes a processor count
+                            // Intel: Std4 also encodes the number of
+                            // addressable IDs (as a power-of-two),
+                            // saturated at 0xff.
                             let leaf4 =
                                 set.get(CpuidIdent::subleaf(0x4, 1)).unwrap();
-                            let cores = if has_smt {
-                                num_vcpu.div_ceil(2)
-                            } else {
-                                num_vcpu
-                            };
-                            assert_eq!(
-                                (leaf4.eax >> 26) + 1,
-                                u32::from(cores.min(64))
-                            );
+                            assert_eq!((leaf4.eax >> 26) + 1, 64);
                             continue;
                         }
 
