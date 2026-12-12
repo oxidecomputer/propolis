@@ -23,10 +23,14 @@ const LOCAL_APIC_INT_NUMBER: u8 = 1;
 
 /// The xAPIC broadcast ID, which can't be assigned to a processor. APIC IDs at
 /// or above this must be described with Processor Local x2APIC structures.
-pub const XAPIC_BROADCAST_ID: u8 = 0xff;
+const XAPIC_BROADCAST_ID: u8 = 0xff;
 
 /// UID that refers to all processors in a Local x2APIC NMI structure.
 const X2APIC_BROADCAST_ID: u32 = 0xffff_ffff;
+
+pub fn has_x2apic(ids: &[u32]) -> bool {
+    ids.iter().any(|i| *i >= XAPIC_BROADCAST_ID as u32)
+}
 
 /// Configuration for generating a MADT table.
 pub struct MadtConfig {
@@ -55,13 +59,20 @@ impl Madt {
 // https://github.com/oxidecomputer/edk2/blob/f33871f488bfbbc080e0f7e3881e04d0db0b6367/OvmfPkg/AcpiTables/Madt.aslc
 // https://github.com/oxidecomputer/edk2/blob/f33871f488bfbbc080e0f7e3881e04d0db0b6367/OvmfPkg/AcpiPlatformDxe/Qemu.c#L58
 //
-// fwts currently reports 3 medium failures for this table:
+// fwts currently reports 3 medium failures for this table when x2APIC is not
+// used:
 //   - madt: LAPIC has no matching processor UID 0
 //   - madt: LAPIC has no matching processor UID 1
 //   - madt: LAPICNMI has no matching processor UID 255
 impl Aml for Madt {
     fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
+        // The original EDK2 tables used MADT revision 1, but x2APIC support
+        // was added in revision 3. Bump revision only if x2APIC is used to
+        // keep the table consistent.
+        let has_x2apic = has_x2apic(&self.config.vcpu_ids);
+        let rev = if has_x2apic { 3 } else { 1 };
         let mut table = madt::MADT::new(
+            rev,
             *OEM_ID,
             *OEM_TABLE_ID,
             OEM_REVISION,
@@ -85,7 +96,6 @@ impl Aml for Madt {
         // corresponding processor device _UID in the DSDT.
         //
         // bhyve uses a vCPU's ID as its APIC ID.
-        let mut has_x2apic = false;
         for &vcpu_id in self.config.vcpu_ids.iter() {
             if vcpu_id < XAPIC_BROADCAST_ID as u32 {
                 let vcpu_id = vcpu_id as u8;
@@ -95,7 +105,6 @@ impl Aml for Madt {
                     madt::EnabledStatus::Enabled,
                 ));
             } else {
-                has_x2apic = true;
                 table.add_structure(madt::ProcessorLocalx2Apic::new(
                     vcpu_id,
                     vcpu_id,
