@@ -718,6 +718,53 @@ const TURIN_V2: &[CpuidEntry] = &[
     cpuid_leaf!(0x80000021, 0x411D8C47, 0x00000000, 0x00000000, 0x00000000),
 ];
 
+// Like above, this comes from the Nexus test over `turin_v3(4)`
+const TURIN_V3: &[CpuidEntry] = &[
+    cpuid_leaf!(0x0, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
+    cpuid_leaf!(0x1, 0x00B00F21, 0x00000800, 0xF6F83203, 0x078BFBFF),
+    cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x6, 0x00000004, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_subleaf!(0x7, 0x0, 0x00000001, 0xF1BB03A9, 0x18005F42, 0x00000110),
+    cpuid_subleaf!(0x7, 0x1, 0x00000030, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_subleaf!(0xD, 0x0, 0x000000E7, 0x00000980, 0x00000980, 0x00000000),
+    cpuid_subleaf!(0xD, 0x1, 0x00000007, 0x00000980, 0x00000000, 0x00000000),
+    cpuid_subleaf!(0xD, 0x2, 0x00000100, 0x00000240, 0x00000000, 0x00000000),
+    /*
+     * subleaves 3 and 4 are all-zero
+     */
+    cpuid_subleaf!(0xD, 0x5, 0x00000040, 0x00000340, 0x00000000, 0x00000000),
+    cpuid_subleaf!(0xD, 0x6, 0x00000200, 0x00000380, 0x00000000, 0x00000000),
+    cpuid_subleaf!(0xD, 0x7, 0x00000400, 0x00000580, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x80000000, 0x80000021, 0x68747541, 0x444D4163, 0x69746E65),
+    cpuid_leaf!(0x80000001, 0x00B00F21, 0x40000000, 0x440001F1, 0x25D3FBFF),
+    cpuid_leaf!(0x80000002, 0x6469784F, 0x69562065, 0x61757472, 0x7554206C),
+    cpuid_leaf!(0x80000003, 0x2D6E6972, 0x656B696C, 0x6F725020, 0x73736563),
+    cpuid_leaf!(0x80000004, 0x2020726F, 0x20202020, 0x20202020, 0x00202020),
+    cpuid_leaf!(0x80000005, 0xFF60FF40, 0xFF60FF40, 0x300C0140, 0x20080140),
+    cpuid_leaf!(0x80000006, 0x40802040, 0x60804040, 0x04008140, 0x00409140),
+    cpuid_leaf!(0x80000007, 0x00000000, 0x00000000, 0x00000000, 0x00000100),
+    cpuid_leaf!(0x80000008, 0x00003030, 0x20000005, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x8000000A, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x8000001A, 0x0000000A, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x8000001B, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x8000001C, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_subleaf!(
+        0x8000001D, 0x0, 0x00000121, 0x02C0003F, 0x0000003F, 0x00000000
+    ),
+    cpuid_subleaf!(
+        0x8000001D, 0x1, 0x00000122, 0x01C0003F, 0x0000003F, 0x00000000
+    ),
+    cpuid_subleaf!(
+        0x8000001D, 0x2, 0x00000143, 0x03C0003F, 0x000003FF, 0x00000002
+    ),
+    cpuid_subleaf!(
+        0x8000001D, 0x3, 0x00000163, 0x03C0003F, 0x00001FFF, 0x00000001
+    ),
+    cpuid_leaf!(0x8000001E, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x8000001F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    cpuid_leaf!(0x80000021, 0x411DCC47, 0x00000000, 0x00000000, 0x00000000),
+];
+
 async fn cpuid_query(
     vm: &TestVm,
     caller_cpu: u32,
@@ -1098,6 +1145,7 @@ async fn turin_v2_cpu_specialization_1vcpu(ctx: &TestCtx) {
         cpuid_leaf!(0x8000001A, 0x0000000A, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001B, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001C, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001D, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001E, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x80000020, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
@@ -1215,6 +1263,7 @@ async fn turin_v2_cpu_specialization(ctx: &TestCtx) {
         cpuid_leaf!(0x8000001a, 0x0000000a, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001b, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001c, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001d, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001e, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001f, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x80000021, 0x411d8c47, 0x00000000, 0x00000000, 0x00000000),
@@ -1235,6 +1284,375 @@ async fn turin_v2_cpu_specialization(ctx: &TestCtx) {
     install_cpuid_util(&vm).await?;
 
     for entry in TURIN_V2_INSTANTIATED.iter() {
+        // The snapshot above is taken from the perspective of vCPU 1.
+        let guest_leaf = cpuid_query(&vm, 1, entry.leaf, entry.subleaf).await?;
+        assert_cpuid_entries_eq(&guest_leaf, entry);
+        assert_eq!(&guest_leaf, entry);
+    }
+}
+
+#[phd_testcase]
+async fn turin_v3_cpu_specialization_1vcpu(ctx: &TestCtx) {
+    const TURIN_V3_INSTANTIATED_1VCPU: &[CpuidEntry] = &[
+        cpuid_leaf!(0x00000000, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
+        cpuid_leaf!(0x00000001, 0x00B00F21, 0x00010800, 0xFEF83203, 0x178BFBFF),
+        cpuid_leaf!(0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000003, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000006, 0x00000004, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x00000007, 0x00, 0x00000001, 0xF1BB03A9, 0x18005F42, 0x00000110
+        ),
+        cpuid_subleaf!(
+            0x00000007, 0x01, 0x00000030, 0x00000000, 0x00000000, 0x00000000
+        ),
+        cpuid_leaf!(0x00000008, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000009, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000A, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000B, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000C, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x0000000D, 0x00, 0x000000E7, 0x00000980, 0x00000980, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000D, 0x01, 0x00000007, 0x00000980, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000D, 0x02, 0x00000100, 0x00000240, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000D, 0x05, 0x00000040, 0x00000340, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000D, 0x06, 0x00000200, 0x00000380, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000D, 0x07, 0x00000400, 0x00000580, 0x00000000, 0x00000000
+        ),
+        cpuid_leaf!(0x20000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x40000000, 0x40000000, 0x76796862, 0x68622065, 0x20657679),
+        cpuid_leaf!(0x40000100, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000000, 0x80000021, 0x68747541, 0x444D4163, 0x69746E65),
+        // Note that we do NOT have TopologyExtensions -----v
+        // even though we expect leaf Ext1D to have data    v
+        cpuid_leaf!(0x80000001, 0x00B00F21, 0x40000000, 0x440001F1, 0x25D3FBFF),
+        cpuid_leaf!(0x80000002, 0x6469784F, 0x69562065, 0x61757472, 0x7554206C),
+        cpuid_leaf!(0x80000003, 0x2D6E6972, 0x656B696C, 0x6F725020, 0x73736563),
+        cpuid_leaf!(0x80000004, 0x2020726F, 0x20202020, 0x20202020, 0x00202020),
+        cpuid_leaf!(0x80000005, 0xFF60FF40, 0xFF60FF40, 0x300C0140, 0x20080140),
+        cpuid_leaf!(0x80000006, 0x40802040, 0x60804040, 0x04008140, 0x00109140),
+        cpuid_leaf!(0x80000007, 0x00000000, 0x00000000, 0x00000000, 0x00000100),
+        cpuid_leaf!(0x80000008, 0x00003030, 0x20000005, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000009, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000A, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000B, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000C, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000D, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000E, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000010, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000011, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000012, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000013, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000014, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000015, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000016, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000017, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000018, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000019, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001A, 0x0000000A, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001B, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001C, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x8000001D, 0x00, 0x00004121, 0x02C0003F, 0x0000003F, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001D, 0x01, 0x00004122, 0x01C0003F, 0x0000003F, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001D, 0x02, 0x00004143, 0x03C0003F, 0x000003FF, 0x00000002
+        ),
+        cpuid_subleaf!(
+            0x8000001D, 0x03, 0x00000163, 0x03C0003F, 0x000007FF, 0x00000001
+        ),
+        cpuid_leaf!(0x8000001E, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000020, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000021, 0x411DCC47, 0x00000000, 0x00000000, 0x00000000),
+    ];
+
+    host_cpu_vendor_is_amd()?;
+
+    host_supports_cpuid(TURIN_V3)?;
+
+    // TurinV3's description of L3 is expected to be parameterized by the
+    // spec provider, so fix that up here.
+    let mut turin_v3_entries = TURIN_V3.to_vec();
+    const SINGLE_CPU_L3: u32 = 2 * 1024 * 1024;
+
+    let mut ext6_leaves = turin_v3_entries
+        .iter_mut()
+        .filter(|entry| entry.leaf == 0x8000_0006)
+        .collect::<Vec<_>>();
+    assert_eq!(ext6_leaves.len(), 1);
+    // 8000_0006 EDX reports L3Size in units of 512 KiB
+    const EXT6_L3_SIZE: u32 = SINGLE_CPU_L3 / 512 / 1024;
+    ext6_leaves[0].edx &= !0xfffc_0000;
+    ext6_leaves[0].edx |= EXT6_L3_SIZE << 18;
+
+    // Likewise, leaf 8000_001D subleaf 3 needs adjusting.
+    let mut ext1d_sl3_leaves = turin_v3_entries
+        .iter_mut()
+        .filter(|entry| entry.leaf == 0x8000_001D && entry.subleaf == Some(3))
+        .collect::<Vec<_>>();
+    assert_eq!(ext1d_sl3_leaves.len(), 1);
+    let l3_leaf = &mut ext1d_sl3_leaves[0];
+    let l3_cache_line_size = (l3_leaf.ebx & 0xfff) + 1;
+    let l3_num_ways = ((l3_leaf.ebx >> 22) & 0x3ff) + 1;
+    let l3_num_sets: u32 = SINGLE_CPU_L3 / l3_cache_line_size / l3_num_ways;
+    l3_leaf.ecx = l3_num_sets - 1;
+
+    let mut cfg = ctx.vm_config_builder("turin_v3_cpu_specialization_1vcpu");
+    cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(1));
+    cfg.cpus(1);
+    cfg.cpuid(turin_v3_entries);
+    let mut vm = ctx.spawn_vm(&cfg, None).await?;
+    vm.launch().await?;
+    vm.wait_to_boot().await?;
+
+    install_cpuid_util(&vm).await?;
+
+    for entry in TURIN_V3_INSTANTIATED_1VCPU.iter() {
+        // There is only vCPU 0.
+        let guest_leaf = cpuid_query(&vm, 0, entry.leaf, entry.subleaf).await?;
+        assert_cpuid_entries_eq(&guest_leaf, entry);
+        assert_eq!(&guest_leaf, entry);
+    }
+}
+
+#[phd_testcase]
+async fn turin_v3_cpu_specialization(ctx: &TestCtx) {
+    const TURIN_V3_INSTANTIATED: &[CpuidEntry] = &[
+        cpuid_leaf!(0x00000000, 0x0000000d, 0x68747541, 0x444d4163, 0x69746e65),
+        cpuid_leaf!(0x00000001, 0x00B00F21, 0x01040800, 0xFEF83203, 0x178BFBFF),
+        cpuid_leaf!(0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000003, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000006, 0x00000004, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x00000007, 0x00, 0x00000001, 0xf1bb03a9, 0x18005f42, 0x00000110
+        ),
+        cpuid_subleaf!(
+            0x00000007, 0x01, 0x00000030, 0x00000000, 0x00000000, 0x00000000
+        ),
+        cpuid_leaf!(0x00000008, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000009, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000a, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000b, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000c, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x0000000d, 0x00, 0x000000e7, 0x00000980, 0x00000980, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x01, 0x00000007, 0x00000980, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x02, 0x00000100, 0x00000240, 0x00000000, 0x00000000
+        ),
+        /*
+         * subleaves 3 and 4 are all-zero
+         */
+        cpuid_subleaf!(
+            0x0000000d, 0x05, 0x00000040, 0x00000340, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x06, 0x00000200, 0x00000380, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x07, 0x00000400, 0x00000580, 0x00000000, 0x00000000
+        ),
+        cpuid_leaf!(0x20000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x40000000, 0x40000000, 0x76796862, 0x68622065, 0x20657679),
+        cpuid_leaf!(0x40000100, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000000, 0x80000021, 0x68747541, 0x444d4163, 0x69746e65),
+        // Note that we do NOT have TopologyExtensions -----v
+        // even though we expect leaf Ext1D to have data    v
+        cpuid_leaf!(0x80000001, 0x00b00f21, 0x40000000, 0x440001f1, 0x25d3fbff),
+        cpuid_leaf!(0x80000002, 0x6469784f, 0x69562065, 0x61757472, 0x7554206c),
+        cpuid_leaf!(0x80000003, 0x2d6e6972, 0x656b696c, 0x6f725020, 0x73736563),
+        cpuid_leaf!(0x80000004, 0x2020726f, 0x20202020, 0x20202020, 0x00202020),
+        cpuid_leaf!(0x80000005, 0xff60ff40, 0xff60ff40, 0x300c0140, 0x20080140),
+        cpuid_leaf!(0x80000006, 0x40802040, 0x60804040, 0x04008140, 0x00409140),
+        cpuid_leaf!(0x80000007, 0x00000000, 0x00000000, 0x00000000, 0x00000100),
+        cpuid_leaf!(0x80000008, 0x00003030, 0x20000005, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000009, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000a, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000b, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000c, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000d, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000e, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000f, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000010, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000011, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000012, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000013, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000014, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000015, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000016, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000017, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000018, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000019, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001a, 0x0000000a, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001b, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001c, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x8000001d, 0x00, 0x00004121, 0x02c0003f, 0x0000003f, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001d, 0x01, 0x00004122, 0x01c0003f, 0x0000003f, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001d, 0x02, 0x00004143, 0x03c0003f, 0x000003ff, 0x00000002
+        ),
+        cpuid_subleaf!(
+            0x8000001d, 0x03, 0x0000C163, 0x03c0003f, 0x00001fff, 0x00000001
+        ),
+        cpuid_leaf!(0x8000001e, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001f, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000021, 0x411dcc47, 0x00000000, 0x00000000, 0x00000000),
+    ];
+
+    host_cpu_vendor_is_amd()?;
+
+    host_supports_cpuid(TURIN_V3)?;
+
+    let mut cfg = ctx.vm_config_builder("turin_v3_cpu_specialization");
+    cfg.cpu_topology(CpuTopology::legacy_single_thread_sockets(4));
+    cfg.cpus(4);
+    cfg.cpuid(TURIN_V3.to_vec());
+    let mut vm = ctx.spawn_vm(&cfg, None).await?;
+    vm.launch().await?;
+    vm.wait_to_boot().await?;
+
+    install_cpuid_util(&vm).await?;
+
+    for entry in TURIN_V3_INSTANTIATED.iter() {
+        // The snapshot above is taken from the perspective of vCPU 1.
+        let guest_leaf = cpuid_query(&vm, 1, entry.leaf, entry.subleaf).await?;
+        assert_cpuid_entries_eq(&guest_leaf, entry);
+        assert_eq!(&guest_leaf, entry);
+    }
+}
+
+#[phd_testcase]
+async fn turin_v3_cpu_specialization_single_socket(ctx: &TestCtx) {
+    const TURIN_V3_INSTANTIATED: &[CpuidEntry] = &[
+        cpuid_leaf!(0x00000000, 0x0000000d, 0x68747541, 0x444d4163, 0x69746e65),
+        cpuid_leaf!(0x00000001, 0x00B00F21, 0x01040800, 0xFEF83203, 0x178BFBFF),
+        cpuid_leaf!(0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000003, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000006, 0x00000004, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x00000007, 0x00, 0x00000001, 0xf1bb03a9, 0x18005f42, 0x00000110
+        ),
+        cpuid_subleaf!(
+            0x00000007, 0x01, 0x00000030, 0x00000000, 0x00000000, 0x00000000
+        ),
+        cpuid_leaf!(0x00000008, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x00000009, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000a, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000b, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x0000000c, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x0000000d, 0x00, 0x000000e7, 0x00000980, 0x00000980, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x01, 0x00000007, 0x00000980, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x02, 0x00000100, 0x00000240, 0x00000000, 0x00000000
+        ),
+        /*
+         * subleaves 3 and 4 are all-zero
+         */
+        cpuid_subleaf!(
+            0x0000000d, 0x05, 0x00000040, 0x00000340, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x06, 0x00000200, 0x00000380, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x0000000d, 0x07, 0x00000400, 0x00000580, 0x00000000, 0x00000000
+        ),
+        cpuid_leaf!(0x20000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x40000000, 0x40000000, 0x76796862, 0x68622065, 0x20657679),
+        cpuid_leaf!(0x40000100, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000000, 0x80000021, 0x68747541, 0x444d4163, 0x69746e65),
+        cpuid_leaf!(0x80000001, 0x00b00f21, 0x40000000, 0x444001f1, 0x25d3fbff),
+        cpuid_leaf!(0x80000002, 0x6469784f, 0x69562065, 0x61757472, 0x7554206c),
+        cpuid_leaf!(0x80000003, 0x2d6e6972, 0x656b696c, 0x6f725020, 0x73736563),
+        cpuid_leaf!(0x80000004, 0x2020726f, 0x20202020, 0x20202020, 0x00202020),
+        cpuid_leaf!(0x80000005, 0xff60ff40, 0xff60ff40, 0x300c0140, 0x20080140),
+        cpuid_leaf!(0x80000006, 0x40802040, 0x60804040, 0x04008140, 0x00409140),
+        cpuid_leaf!(0x80000007, 0x00000000, 0x00000000, 0x00000000, 0x00000100),
+        cpuid_leaf!(0x80000008, 0x00003030, 0x20000005, 0x00002003, 0x00000000),
+        cpuid_leaf!(0x80000009, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000a, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000b, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000c, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000d, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000e, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000f, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000010, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000011, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000012, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000013, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000014, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000015, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000016, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000017, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000018, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000019, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001a, 0x0000000a, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001b, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001c, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x8000001d, 0x00, 0x00004121, 0x02c0003f, 0x0000003f, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001d, 0x01, 0x00004122, 0x01c0003f, 0x0000003f, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001d, 0x02, 0x00004143, 0x03c0003f, 0x000003ff, 0x00000002
+        ),
+        cpuid_subleaf!(
+            0x8000001d, 0x03, 0x0000C163, 0x03c0003f, 0x00001fff, 0x00000001
+        ),
+        cpuid_leaf!(0x8000001e, 0x00000001, 0x00000100, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001f, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000021, 0x411dcc47, 0x00000000, 0x00000000, 0x00000000),
+    ];
+
+    host_cpu_vendor_is_amd()?;
+
+    host_supports_cpuid(TURIN_V3)?;
+
+    let mut cfg =
+        ctx.vm_config_builder("turin_v3_cpu_specialization_single_socket");
+    cfg.cpu_topology(CpuTopology::single_socket_zen3_zen5());
+    cfg.cpus(4);
+    cfg.cpuid(TURIN_V3.to_vec());
+    let mut vm = ctx.spawn_vm(&cfg, None).await?;
+    vm.launch().await?;
+    vm.wait_to_boot().await?;
+
+    install_cpuid_util(&vm).await?;
+
+    for entry in TURIN_V3_INSTANTIATED.iter() {
         // The snapshot above is taken from the perspective of vCPU 1.
         let guest_leaf = cpuid_query(&vm, 1, entry.leaf, entry.subleaf).await?;
         assert_cpuid_entries_eq(&guest_leaf, entry);
