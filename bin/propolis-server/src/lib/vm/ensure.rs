@@ -331,9 +331,12 @@ impl<'a> VmEnsureNotStarted<'a> {
             .update(ExternalStateUpdate::Instance(InstanceState::Failed));
 
         self.vm.vm_init_failed().await;
-        let _ = self
-            .ensure_response_tx
-            .send(Err(VmError::InitializationFailed(reason.to_string())));
+        // `anyhow::Error` can't be cloned, so the API caller waiting on
+        // this ensure gets a copy that carries the whole cause chain, and
+        // our caller gets the original (the migration path downcasts it).
+        let _ = self.ensure_response_tx.send(Err(
+            VmError::InitializationFailed(anyhow::anyhow!("{reason:#}")),
+        ));
 
         reason
     }
