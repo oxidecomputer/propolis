@@ -1528,10 +1528,10 @@ impl MachineInitializer<'_> {
             PCI_MMIO32_END as u64,
         )?;
 
-        let apic_ids = self.machine.apic_ids();
+        let vcpu_ids = self.machine.vcpu_ids();
         let config = &fwcfg::formats::AcpiConfig {
             acpi_variant,
-            apic_ids: &apic_ids,
+            vcpu_ids: &vcpu_ids,
             pci_window_32,
             pci_window_64: fwcfg::formats::PciWindow::empty(),
             dsdt_generators: &generators,

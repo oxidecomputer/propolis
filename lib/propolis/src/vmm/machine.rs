@@ -74,10 +74,8 @@ impl Machine {
         self.vcpus.last().expect("machine has at least one vCPU").id
     }
 
-    /// APIC IDs of the machine's vCPUs, in ascending order.
-    ///
-    /// bhyve uses a vCPU's ID as its APIC ID, so these are the vCPU IDs.
-    pub fn apic_ids(&self) -> Vec<u32> {
+    /// vCPU IDs of the machine's vCPUs, in ascending order.
+    pub fn vcpu_ids(&self) -> Vec<u32> {
         self.vcpus
             .iter()
             .map(|vcpu| {

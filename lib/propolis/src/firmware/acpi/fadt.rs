@@ -13,15 +13,9 @@ use super::{
 };
 use crate::hw::{chipset::i440fx, pci};
 use acpi_tables::{
-    // Use version 3 to keep FADT table consistent with the original EDK2
-    // static tables. The acpi_tables crate also generates the MADT table using
-    // revision 1, which is only compatible with FADT up to version 3.
-    //
-    // https://github.com/fwts/fwts/blob/3e05ba9c2640a85cac1f408a423d25e712677fa1/src/acpi/madt/madt.c#L30
     fadt_3::{FADTBuilder, Flags},
     gas::{AccessSize, AddressSpace, GAS},
-    Aml,
-    AmlSink,
+    Aml, AmlSink,
 };
 
 // Byte offset and length of fields that need to be referenced during table
@@ -76,11 +70,17 @@ pub struct FadtConfig {
     ///
     /// ACPI rev. 6.6 table 5.9 "FADT Format" "X_DSDT"
     pub x_dsdt_addr: u64,
+
+    /// Indicates if the system is using x2APIC.
+    pub x2apic: bool,
 }
 
 /// The FADT table stores fixed hardware ACPI information.
 ///
 /// ACPI rev. 6.6 section 5.2.9 "Fixed ACPI Description Table (FADT)"
+///
+/// The FADT revision must be consistent with the MADT revision. Refer to
+/// [super::madt::Madt] for more information.
 pub struct Fadt {
     config: FadtConfig,
 }
@@ -102,16 +102,18 @@ impl Aml for Fadt {
     /// fwts reports 1 high failure for this table:
     ///   - fadt: FADT X_GPE0_BLK Access width 0x00 but it should be 1 (byte access).
     fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
-        let mut fadt = FADTBuilder::new(*OEM_ID, *OEM_TABLE_ID, OEM_REVISION)
-            .firmware_ctrl_32(self.config.fwctrl_addr)
-            .dsdt_32(self.config.dsdt_addr)
-            .dsdt_64(self.config.x_dsdt_addr)
-            .flag(Flags::Wbinvd)
-            .flag(Flags::ProcC1)
-            .flag(Flags::SlpButton)
-            .flag(Flags::RtcS4)
-            .flag(Flags::TmrValExt)
-            .flag(Flags::ResetRegSup);
+        let rev = if self.config.x2apic { 4 } else { 3 };
+        let mut fadt =
+            FADTBuilder::new(rev, *OEM_ID, *OEM_TABLE_ID, OEM_REVISION)
+                .firmware_ctrl_32(self.config.fwctrl_addr)
+                .dsdt_32(self.config.dsdt_addr)
+                .dsdt_64(self.config.x_dsdt_addr)
+                .flag(Flags::Wbinvd)
+                .flag(Flags::ProcC1)
+                .flag(Flags::SlpButton)
+                .flag(Flags::RtcS4)
+                .flag(Flags::TmrValExt)
+                .flag(Flags::ResetRegSup);
 
         fadt.sci_int = (i440fx::SCI_IRQ as u16).into();
         if self.config.acpi_variant == AcpiVariant::V0 {
@@ -201,6 +203,7 @@ mod test {
             fwctrl_addr: 0x0abc,
             dsdt_addr: 0x0def,
             x_dsdt_addr: 0x0def,
+            x2apic: false,
         };
         Fadt::new(config).to_aml_bytes(&mut sink);
         assert_eq!(

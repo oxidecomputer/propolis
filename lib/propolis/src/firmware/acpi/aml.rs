@@ -227,7 +227,11 @@ pub mod devids {
     pub const MATH_COPROCESSOR: &'static str = "PNP0C04";
     pub const PCI_INT_LINK: &'static str = "PNP0C0F";
 
-    // --QEMU---
+    // --QEMU--
     // https://www.qemu.org/docs/master/specs/pvpanic.html
     pub const QEMU_PVPANIC: &'static str = "QEMU0001";
+
+    // --ACPI--
+    // ACPI rev. 6.6 table 5.244 "ACPI Device IDs"
+    pub const PROCESSOR: &'static str = "ACPI0007";
 }
