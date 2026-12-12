@@ -23,18 +23,18 @@ const LOCAL_APIC_INT_NUMBER: u8 = 1;
 
 /// The xAPIC broadcast ID, which can't be assigned to a processor. APIC IDs at
 /// or above this must be described with Processor Local x2APIC structures.
-const XAPIC_BROADCAST_ID: u8 = 0xff;
+pub const XAPIC_BROADCAST_ID: u8 = 0xff;
+
+/// UID that refers to all processors in a Local x2APIC NMI structure.
+const X2APIC_BROADCAST_ID: u32 = 0xffff_ffff;
 
 /// Configuration for generating a MADT table.
 pub struct MadtConfig {
     /// The ACPI table variant to use.
     pub acpi_variant: AcpiVariant,
 
-    /// APIC IDs of the VM's vCPUs, in ascending order.
-    ///
-    /// Only APIC IDs below 255 are supported, since higher IDs require
-    /// Processor Local x2APIC structures, which aren't implemented yet.
-    pub apic_ids: Vec<u32>,
+    /// vCPU IDs of the VM's vCPUs, in ascending order.
+    pub vcpu_ids: Vec<u32>,
 }
 
 /// The MADT/APIC table describes the interrupts for the entire system.
@@ -69,18 +69,39 @@ impl Aml for Madt {
         )
         .pc_at_compat();
 
-        // Processor Local APIC.
+        // Processor Local APIC and Processor Local x2APIC.
         // ACPI rev. 6.6 section 5.2.12.2 "Processor Local APIC Structure"
-        for &apic_id in self.config.apic_ids.iter() {
-            let apic_id = u8::try_from(apic_id)
-                .ok()
-                .filter(|&id| id != XAPIC_BROADCAST_ID)
-                .expect("APIC IDs >= 255 unsupported");
-            table.add_structure(madt::ProcessorLocalApic::new(
-                apic_id,
-                apic_id,
-                madt::EnabledStatus::Enabled,
-            ));
+        // ACPI rev. 6.6 section 5.2.12.12 "Processor Local x2APIC Structure"
+        //
+        // From the compatibility note in section 5.2.12.12:
+        //
+        // On some legacy OSes, Logical processors with APIC ID values less
+        // than 255 (whether in XAPIC or X2APIC mode) must use the Processor
+        // Local APIC structure to convey their APIC information to OSPM [...]
+        // Logical processors with APIC ID values 255 and greater must use the
+        // Processor Local x2APIC structure
+        //
+        // Each processor's UID is its (x2)APIC ID and it must match the
+        // corresponding processor device _UID in the DSDT.
+        //
+        // bhyve uses a vCPU's ID as its APIC ID.
+        let mut has_x2apic = false;
+        for &vcpu_id in self.config.vcpu_ids.iter() {
+            if vcpu_id < XAPIC_BROADCAST_ID as u32 {
+                let vcpu_id = vcpu_id as u8;
+                table.add_structure(madt::ProcessorLocalApic::new(
+                    vcpu_id,
+                    vcpu_id,
+                    madt::EnabledStatus::Enabled,
+                ));
+            } else {
+                has_x2apic = true;
+                table.add_structure(madt::ProcessorLocalx2Apic::new(
+                    vcpu_id,
+                    vcpu_id,
+                    madt::EnabledStatus::Enabled,
+                ));
+            }
         }
 
         // I/O APIC.
@@ -106,15 +127,25 @@ impl Aml for Madt {
             );
         });
 
-        // Local APIC NMI.
+        // Local APIC NMI or Local x2APIC NMI.
         // ACPI rev. 6.6 section 5.2.12.7 "Local APIC NMI Structure"
+        // ACPI rev. 6.6 section 5.2.12.13 "Local x2APIC NMI Structure"
         //
-        // Supporting more than 255 vCPUs will require additional work.
-        // Refer to propolis#956 for more information.
-        table.add_structure(madt::ProcessorLocalApicNmi::new(
-            0xff, // Apply to all processors.
-            LOCAL_APIC_INT_NUMBER,
-        ));
+        // Both apply to all processors via their "all processors" UIDs. If
+        // any processor has an x2APIC ID of 255 or greater, the global LINTx
+        // for every processor must be described with a Local x2APIC NMI
+        // structure. Otherwise, a Local APIC NMI structure is used.
+        if has_x2apic {
+            table.add_structure(madt::ProcessorLocalx2ApicNmi::new(
+                X2APIC_BROADCAST_ID,
+                LOCAL_APIC_INT_NUMBER,
+            ));
+        } else {
+            table.add_structure(madt::ProcessorLocalApicNmi::new(
+                XAPIC_BROADCAST_ID,
+                LOCAL_APIC_INT_NUMBER,
+            ));
+        }
 
         table.to_aml_bytes(sink);
     }

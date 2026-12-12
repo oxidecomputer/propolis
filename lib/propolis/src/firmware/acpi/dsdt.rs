@@ -38,8 +38,8 @@ use std::cell::RefCell;
 
 use super::aml::{devids, methods, names, paths, *};
 use super::{
-    AcpiVariant, GPE0_BLK_ADDR, GPE0_BLK_LEN, IO_APIC_ADDR, IO_APIC_LEN,
-    LOCAL_APIC_ADDR, LOCAL_APIC_LEN, PCI_LINK_IRQS,
+    madt::XAPIC_BROADCAST_ID, AcpiVariant, GPE0_BLK_ADDR, GPE0_BLK_LEN,
+    IO_APIC_ADDR, IO_APIC_LEN, LOCAL_APIC_ADDR, LOCAL_APIC_LEN, PCI_LINK_IRQS,
 };
 use crate::common::DeviceMetadataMap;
 use crate::hw::{chipset::i440fx, pci, qemu};
@@ -141,6 +141,9 @@ pub struct DsdtConfig<'a> {
     /// The ACPI table variant to use.
     pub acpi_variant: AcpiVariant,
 
+    /// vCPU IDs of the VM's vCPUs, in ascending order.
+    pub vcpu_ids: Vec<u32>,
+
     /// Devices that generate their own ACPI code.
     pub generators: &'a [&'a dyn DsdtGenerator],
 
@@ -225,6 +228,7 @@ impl<'a> Aml for Dsdt<'a> {
                     scope: DsdtScope::SystemBus,
                     device_type: None,
                 },
+                &Processors { dsdt: &self },
             ],
         )
         .to_aml_bytes(&mut dsdt);
@@ -1115,6 +1119,41 @@ impl<'a> Aml for Lnk<'a> {
     }
 }
 
+/// Generates processor device entries for the VM vCPUs.
+///
+/// From ACPI rev. 6.6 section 5.2.12.12 "Processor Local x2APIC Structure":
+///
+/// When using the X2APIC interrupt model, logical processors are required to
+/// have a processor device object in the DSDT
+///
+/// ACPI rev. 6.6 section 8.4 "Declaring Processors"
+struct Processors<'a> {
+    dsdt: &'a Dsdt<'a>,
+}
+impl<'a> Aml for Processors<'a> {
+    fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
+        let has_x2apic = self
+            .dsdt
+            .config
+            .vcpu_ids
+            .iter()
+            .any(|i| *i >= XAPIC_BROADCAST_ID as u32);
+        if !has_x2apic {
+            // Only generate processor devices if x2APCI support is necessary
+            // to keep the original tables the same.
+            return;
+        }
+
+        for cpu_id in &self.dsdt.config.vcpu_ids {
+            aml::Device::new(
+                format!("C{cpu_id:03}").as_str().into(),
+                vec![&names::hid(&devids::PROCESSOR), &names::uid(cpu_id)],
+            )
+            .to_aml_bytes(sink);
+        }
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1202,6 +1241,7 @@ mod test {
 
         let dsdt = Dsdt::new(DsdtConfig {
             acpi_variant: AcpiVariant::V0,
+            vcpu_ids: vec![0, 1],
             generators: &generators,
             device_metadata: &device_metadata,
         });
@@ -1283,6 +1323,7 @@ mod test {
         let device_metadata = DeviceMetadataMap::new();
         let dsdt = Dsdt::new(DsdtConfig {
             acpi_variant: AcpiVariant::V0,
+            vcpu_ids: vec![0, 1],
             generators: &generators,
             device_metadata: &device_metadata,
         });
@@ -1302,6 +1343,7 @@ mod test {
         let device_metadata = DeviceMetadataMap::new();
         let dsdt = Dsdt::new(DsdtConfig {
             acpi_variant: AcpiVariant::V0,
+            vcpu_ids: vec![0, 1],
             generators: &[
                 &MockDsdtGenerator {
                     scope: DsdtScope::SystemBus,
@@ -1323,6 +1365,12 @@ mod test {
         assert!(aml.windows(4).any(|w| w == b"PCI0"));
         assert!(aml.windows(4).any(|w| w == b"_PRT"));
         assert!(aml.windows(4).any(|w| w == b"LPC_"));
+
+        let cpu_devices = aml
+            .windows(4)
+            .filter(|w| w == b"C000" || w == b"C001")
+            .collect::<Vec<_>>();
+        assert_eq!(cpu_devices.len(), 2);
     }
 
     #[test]

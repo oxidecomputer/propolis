@@ -1116,7 +1116,7 @@ fn generate_bootorder(
 
 fn generate_acpi_tables(
     acpi_variant: acpi::AcpiVariant,
-    apic_ids: &[u32],
+    vcpu_ids: &[u32],
     lowmem: usize,
     inventory: &Inventory,
     device_metadata: &DeviceMetadataMap,
@@ -1144,7 +1144,7 @@ fn generate_acpi_tables(
 
     let config = &fwcfg::formats::AcpiConfig {
         acpi_variant,
-        apic_ids,
+        vcpu_ids,
         pci_window_32,
         pci_window_64: fwcfg::formats::PciWindow::empty(),
         dsdt_generators: &generators,
@@ -1194,13 +1194,8 @@ fn setup_instance(
                     ids.len()
                 );
             }
-            // bhyve uses vCPU IDs as APIC IDs, and the MADT can't yet
-            // describe APIC IDs that require x2APIC (propolis#956).
-            if let Some(id) = ids.iter().find(|&&id| id >= 0xff) {
-                anyhow::bail!(
-                    "vcpu_ids contains {id}, but IDs >= 255 are not yet \
-                     supported"
-                );
+            if !ids.contains(&0) {
+                anyhow::bail!("vcpu_ids must include ID 0",);
             }
             ids
         }
@@ -1655,7 +1650,7 @@ fn setup_instance(
 
     let acpi_entries = generate_acpi_tables(
         config.main.acpi_variant,
-        &machine.apic_ids(),
+        &machine.vcpu_ids(),
         lowmem,
         &guard.inventory,
         &device_metadata,
