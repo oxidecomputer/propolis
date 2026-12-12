@@ -38,7 +38,7 @@ use std::cell::RefCell;
 
 use super::aml::{devids, methods, names, paths, *};
 use super::{
-    madt::has_x2apic, AcpiVariant, GPE0_BLK_ADDR, GPE0_BLK_LEN, IO_APIC_ADDR,
+    has_x2apic, AcpiVariant, GPE0_BLK_ADDR, GPE0_BLK_LEN, IO_APIC_ADDR,
     IO_APIC_LEN, LOCAL_APIC_ADDR, LOCAL_APIC_LEN, PCI_LINK_IRQS,
 };
 use crate::common::DeviceMetadataMap;
@@ -1133,14 +1133,14 @@ struct Processors<'a> {
 impl<'a> Aml for Processors<'a> {
     fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
         if !has_x2apic(&self.dsdt.config.vcpu_ids) {
-            // Only generate processor devices if x2APCI support is necessary
+            // Only generate processor devices if x2APIC support is necessary
             // to keep the original tables the same.
             return;
         }
 
         for cpu_id in &self.dsdt.config.vcpu_ids {
             aml::Device::new(
-                format!("C{cpu_id:03}").as_str().into(),
+                format!("C{cpu_id:03X}").as_str().into(),
                 vec![&names::hid(&devids::PROCESSOR), &names::uid(cpu_id)],
             )
             .to_aml_bytes(sink);
@@ -1394,7 +1394,7 @@ mod test {
         let cpu_devices = aml
             .windows(4)
             .filter(|w| {
-                w == b"C000" || w == b"C001" || w == b"C256" || w == b"C257"
+                w == b"C000" || w == b"C001" || w == b"C100" || w == b"C101"
             })
             .count();
         assert_eq!(cpu_devices, 4);

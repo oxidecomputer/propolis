@@ -61,6 +61,12 @@ pub enum AcpiVariant {
     V0,
 }
 
+/// Returns `true` if the list of vCPU IDs contains a value that requires the
+/// use of x2APIC.
+pub fn has_x2apic(ids: &[u32]) -> bool {
+    ids.iter().any(|i| *i >= 0xff_u32)
+}
+
 // Internal values shared across tables.
 
 // Values inherited from the original EDK2 static tables. They could be set to

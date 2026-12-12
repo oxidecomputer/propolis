@@ -1560,7 +1560,7 @@ pub mod formats {
                 fwctrl_addr: facs_offset as u32,
                 dsdt_addr: dsdt_offset as u32,
                 x_dsdt_addr: dsdt_offset as u64,
-                vcpu_ids: self.config.vcpu_ids.to_vec(),
+                x2apic: acpi::has_x2apic(self.config.vcpu_ids),
             };
             let fadt = acpi::Fadt::new(fadt_config);
             let fadt_offset = self.tables.len();

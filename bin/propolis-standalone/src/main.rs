@@ -1194,9 +1194,6 @@ fn setup_instance(
                     ids.len()
                 );
             }
-            if !ids.contains(&0) {
-                anyhow::bail!("vcpu_ids must include ID 0",);
-            }
             ids
         }
         None => {
