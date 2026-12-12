@@ -117,9 +117,6 @@ pub enum MachineInitError {
     #[error("failed to start attestation server")]
     AttestationServer(#[source] std::io::Error),
 
-    #[error("unsupported VM configuration")]
-    UnsupportedCpuConfig(&'static str),
-
     #[cfg(feature = "falcon")]
     #[error("softnpu p9 device missing")]
     SoftNpuP9Missing,
@@ -1352,15 +1349,8 @@ impl MachineInitializer<'_> {
         // At some point we will likely alter the meaning of has_smt in specs so
         // that it can be taken as-is (see Propolis#1265 at the least)
         let topo = self.spec.board.topology;
-        let type4_count = |count: u16| -> Result<u8, MachineInitError> {
-            count.try_into().map_err(|_| {
-                MachineInitError::UnsupportedCpuConfig(
-                    "more CPUs than expressible in Type 4 SMBIOS v2.7 tables",
-                )
-            })
-        };
-        let core_count = type4_count(topo.smbios_core_count())?;
-        let thread_count = type4_count(topo.smbios_thread_count())?;
+        let core_count = topo.smbios_core_count();
+        let thread_count = topo.smbios_thread_count();
 
         let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,

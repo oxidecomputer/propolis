@@ -10,6 +10,12 @@ use table::{Table, Type127};
 mod bits;
 pub mod table;
 
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub enum SmbiosVersion {
+    V2_7,
+    V3_0,
+}
+
 /// Collection of SMBIOS [table] instances, which will be rendered out
 /// into two blocks of raw bytes representing the SMBIOS Entry Point and
 /// SMBIOS Structure Table.
@@ -18,6 +24,7 @@ pub struct Tables {
     total_size: usize,
     max_single_size: usize,
     eot_handle: Handle,
+    version: SmbiosVersion,
 }
 impl Tables {
     /// Create a new [Tables] collection.
@@ -32,6 +39,7 @@ impl Tables {
             total_size: 0,
             max_single_size: 0,
             eot_handle,
+            version: SmbiosVersion::V2_7,
         };
         this.add(eot_handle, &Type127::default()).unwrap();
 
@@ -55,26 +63,37 @@ impl Tables {
         if let Some(conflict) = self.tables.insert(handle, table_bytes) {
             // replace the item which we conflicted with in the first place
             let _ = self.tables.insert(handle, conflict);
-            Err(TableError::HandleConflict(handle))
+            return Err(TableError::HandleConflict(handle));
         } else {
             self.total_size += table_size;
             self.max_single_size = usize::max(self.max_single_size, table_size);
-            Ok(())
         }
+
+        // Use the highest version required by any of the tables.
+        self.version = self.version.max(table.min_version());
+
+        Ok(())
     }
 
     /// Build Entry Point structure.  Emits the raw-byte values of both the
     /// Entry Point and the associated Structure Table data.
     pub fn commit(self) -> TableBytes {
-        let mut data = bits::EntryPoint::new();
-        // hardcode to version 2.7 for now
-        data.major_version = 2;
-        data.minor_version = 7;
-        data.bcd_revision = 0x27;
-        data.table_length = self.total_size as u16;
-        data.num_structs = self.tables.len() as u16;
-        data.max_struct_sz = self.max_single_size as u16;
-        data.update_cksums();
+        let ep_data = match self.version {
+            SmbiosVersion::V2_7 => {
+                let mut data = bits::EntryPoint_2_7::new();
+                data.table_length = self.total_size as u16;
+                data.num_structs = self.tables.len() as u16;
+                data.max_struct_sz = self.max_single_size as u16;
+                data.update_cksums();
+                data.to_raw_bytes().to_vec()
+            }
+            SmbiosVersion::V3_0 => {
+                let mut data = bits::EntryPoint_3_0::new();
+                data.max_table_size = self.total_size as u32;
+                data.update_cksums();
+                data.to_raw_bytes().to_vec()
+            }
+        };
 
         let mut table_data = Vec::with_capacity(self.total_size);
         for (handle, table) in self.tables.iter() {
@@ -88,10 +107,7 @@ impl Tables {
             self.tables.get(&self.eot_handle).expect("EoT entry is present"),
         );
 
-        TableBytes {
-            entry_point: data.to_raw_bytes().to_vec(),
-            structure_table: table_data,
-        }
+        TableBytes { entry_point: ep_data, structure_table: table_data }
     }
 }
 

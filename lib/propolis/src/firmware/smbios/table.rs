@@ -12,13 +12,16 @@
 
 use crate::common::*;
 use crate::firmware::smbios::bits::{self, RawTable};
-use crate::firmware::smbios::{Handle, SmbString};
+use crate::firmware::smbios::{Handle, SmbString, SmbiosVersion};
 use serde::de::{self, Deserialize};
 use serde::ser::{self, Serialize};
 use strum::{FromRepr, VariantArray};
 
 pub trait Table {
     fn render(&self, handle: Handle) -> Vec<u8>;
+    fn min_version(&self) -> SmbiosVersion {
+        SmbiosVersion::V2_7
+    }
 }
 
 #[derive(Default)]
@@ -448,9 +451,9 @@ pub struct Type4 {
     pub serial_number: SmbString,
     pub asset_tag: SmbString,
     pub part_number: SmbString,
-    pub core_count: u8,
-    pub core_enabled: u8,
-    pub thread_count: u8,
+    pub core_count: u16,
+    pub core_enabled: u16,
+    pub thread_count: u16,
     pub proc_characteristics: type4::Characteristics,
     pub proc_family2: u16,
 }
@@ -468,7 +471,7 @@ impl Type4 {
 impl Table for Type4 {
     fn render(&self, handle: Handle) -> Vec<u8> {
         let mut stab = StringTable::new();
-        let data = bits::Type4 {
+        let v2_7 = bits::Type4 {
             socket_designation: stab.add(&self.socket_designation),
             proc_type: self.proc_type as u8,
             proc_family: self.proc_family,
@@ -487,15 +490,55 @@ impl Table for Type4 {
             serial_number: stab.add(&self.serial_number),
             asset_tag: stab.add(&self.asset_tag),
             part_number: stab.add(&self.part_number),
-            core_count: self.core_count,
-            core_enabled: self.core_enabled,
-            thread_count: self.thread_count,
+            core_count: u8::try_from(self.core_count).unwrap_or(0xff),
+            core_enabled: u8::try_from(self.core_enabled).unwrap_or(0xff),
+            thread_count: u8::try_from(self.thread_count).unwrap_or(0xff),
             proc_characteristics: self.proc_characteristics.bits(),
             proc_family2: self.proc_family2,
             ..bits::Type4::new(handle.into())
         };
-        render_table(data, None, Some(stab))
+        match self.min_version() {
+            SmbiosVersion::V2_7 => render_table(v2_7, None, Some(stab)),
+            SmbiosVersion::V3_0 => {
+                let v3_0 = bits::Type4v3_0 {
+                    core_count2: self.core_count,
+                    core_enabled2: self.core_enabled,
+                    thread_count2: self.thread_count,
+                    ..v2_7.into()
+                };
+                render_table(v3_0, None, Some(stab))
+            }
+        }
     }
+    fn min_version(&self) -> SmbiosVersion {
+        if self.core_count > 0xff
+            || self.core_enabled > 0xff
+            || self.thread_count > 0xff
+        {
+            SmbiosVersion::V3_0
+        } else {
+            SmbiosVersion::V2_7
+        }
+    }
+}
+
+#[test]
+fn type4_render() {
+    let smb_type4 = Type4 {
+        proc_type: type4::ProcType::Central,
+        proc_family: 0x2,
+        proc_manufacturer: "Intel".try_into().unwrap(),
+        status: type4::ProcStatus::Enabled,
+        proc_upgrade: 0x2,
+        core_count: 0x04,
+        core_enabled: 0x04,
+        thread_count: 0x04,
+        proc_characteristics: type4::Characteristics::IS_64_BIT
+            | type4::Characteristics::MULTI_CORE,
+        ..Default::default()
+    };
+    let r = smb_type4.render(0x0300.into());
+    println!("{}", r.len());
 }
 
 pub mod type4 {
