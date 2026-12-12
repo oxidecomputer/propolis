@@ -326,7 +326,7 @@ dependencies = [
 [[package]]
 name = "attest-data"
 version = "0.5.0"
-source = "git+https://github.com/oxidecomputer/dice-util?rev=103292cacdcbae2912f49096ee2068c219fae2cc#103292cacdcbae2912f49096ee2068c219fae2cc"
+source = "git+https://github.com/oxidecomputer/dice-util?rev=6cc078d2d084dccba3c71f299ec170df07885347#6cc078d2d084dccba3c71f299ec170df07885347"
 dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
@@ -3285,6 +3285,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "helios-rot"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/helios-rot?rev=bfffd6bcd797af1517fe23a596966b23abb1a9cf#bfffd6bcd797af1517fe23a596966b23abb1a9cf"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "cfg-if",
+ "der 0.7.10",
+ "getrandom 0.4.4",
+ "os-rot",
+ "p384",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_with",
+ "sled-agent-client 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "sled-agent-types-versions 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "slog",
+ "thiserror 2.0.18",
+ "tokio",
+ "x509-cert",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3295,6 +3318,9 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "hickory-proto"
@@ -5701,6 +5727,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-rot"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/helios-rot?rev=bfffd6bcd797af1517fe23a596966b23abb1a9cf#bfffd6bcd797af1517fe23a596966b23abb1a9cf"
+dependencies = [
+ "rustix 1.1.6",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "overload"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5746,7 +5781,7 @@ dependencies = [
 [[package]]
 name = "oxide-rot"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/dice-util?rev=103292cacdcbae2912f49096ee2068c219fae2cc#103292cacdcbae2912f49096ee2068c219fae2cc"
+source = "git+https://github.com/oxidecomputer/dice-util?rev=6cc078d2d084dccba3c71f299ec170df07885347#6cc078d2d084dccba3c71f299ec170df07885347"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5758,7 +5793,7 @@ dependencies = [
  "serde",
  "serde_with",
  "sha3",
- "sled-agent-client",
+ "sled-agent-client 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=5fd53a9c9ff2b0e47bfef3fe842b7516877b0162)",
  "sled-agent-types-versions 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=5fd53a9c9ff2b0e47bfef3fe842b7516877b0162)",
  "slog",
  "tempfile",
@@ -6956,6 +6991,7 @@ dependencies = [
  "dlpi 0.2.0 (git+https://github.com/oxidecomputer/dlpi-sys?branch=main)",
  "erased-serde 0.4.5",
  "futures",
+ "helios-rot",
  "iddqd 0.3.18",
  "ispf",
  "itertools 0.13.0",
@@ -7095,6 +7131,30 @@ dependencies = [
  "progenitor 0.14.0",
  "progenitor-client 0.14.0",
  "propolis-api-types-versions 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=58ab73bde89ade637b0ca8118682ee9575da6c2a)",
+ "rand 0.9.2",
+ "reqwest 0.13.5",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "slog",
+ "thiserror 1.0.64",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
+name = "propolis-client"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
+dependencies = [
+ "async-trait",
+ "base64 0.21.7",
+ "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2)",
+ "futures",
+ "progenitor 0.16.1",
+ "progenitor-client 0.16.1",
+ "propolis-api-types-versions 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e)",
  "rand 0.9.2",
  "reqwest 0.13.5",
  "schemars 0.8.22",
@@ -8730,6 +8790,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f92a496fb766b417c996b9c5e57daf2f7ad3b0bebe1ccfca4856390e3d3bb67"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "sled-agent-client"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e#14c7e9310cb527a42087579a6d1dc0e702cca37e"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "byte-wrapper 0.2.1",
+ "chrono",
+ "iddqd 0.5.1",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "omicron-generation-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "omicron-workspace-hack",
+ "oxnet",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
+ "propolis-client 0.1.0 (git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e)",
+ "regress 0.10.5",
+ "reqwest 0.13.5",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "sled-agent-types 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "sled-agent-types-versions 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "sled-hardware-types 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "slog",
+ "trust-quorum-types-versions 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=14c7e9310cb527a42087579a6d1dc0e702cca37e)",
+ "uuid",
 ]
 
 [[package]]
@@ -10889,13 +10980,15 @@ dependencies = [
 [[package]]
 name = "vm-attest"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/vm-attest?rev=02edd27d4a8c8dd946d879462f46f5bf5d4c244a#02edd27d4a8c8dd946d879462f46f5bf5d4c244a"
+source = "git+https://github.com/oxidecomputer/vm-attest?rev=3f3120492a3fefb31752ac636f4b7e12f669fdd0#3f3120492a3fefb31752ac636f4b7e12f669fdd0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "attest-data",
  "const-oid 0.9.6",
  "ed25519-dalek",
  "getrandom 0.3.4",
+ "helios-rot",
  "hex",
  "hubpack",
  "oxide-rot",

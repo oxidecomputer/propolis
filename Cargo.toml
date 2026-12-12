@@ -97,8 +97,9 @@ crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "47657fa0a
 crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "47657fa0a874d7e17509549ec96a21cd2fa0649c" }
 
 # Attestation
-oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "103292cacdcbae2912f49096ee2068c219fae2cc", default-features = false }
-vm-attest = { git = "https://github.com/oxidecomputer/vm-attest", rev = "02edd27d4a8c8dd946d879462f46f5bf5d4c244a" }
+helios-rot = { git = "https://github.com/oxidecomputer/helios-rot", rev = "bfffd6bcd797af1517fe23a596966b23abb1a9cf", default-features = false }
+oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "6cc078d2d084dccba3c71f299ec170df07885347", default-features = false }
+vm-attest = { git = "https://github.com/oxidecomputer/vm-attest", rev = "3f3120492a3fefb31752ac636f4b7e12f669fdd0" }
 
 # External dependencies
 acpi_tables = { git = 'https://github.com/oxidecomputer/acpi_tables.git', tag = "v0.2.1-oxide.1" }
@@ -116,7 +117,7 @@ bytes = "1.7.1"
 camino = "1.1.6"
 cargo_metadata = "0.18.1"
 cc = "1.0.73"
-cfg-if = "1.0.0"
+cfg-if = "1.0.4"
 chrono = "0.4.19"
 clap = "4.2"
 const_format = "0.2"

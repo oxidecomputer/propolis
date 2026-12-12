@@ -11,6 +11,7 @@ bit_field.workspace = true
 bitflags = { workspace = true, features = ["serde"] }
 bitstruct.workspace = true
 byteorder.workspace = true
+helios-rot = { workspace = true, features = ["sled-agent"] }
 oxide-rot = { workspace = true, features = ["sled-agent"] }
 lazy_static.workspace = true
 thiserror.workspace = true
