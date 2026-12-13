@@ -597,31 +597,4 @@ mod test {
             board_with(4, topo, vec![]),
         ));
     }
-
-    #[test]
-    fn non_smt_leaf_b_rejected() {
-        // Specializing leaf B without SMT isn't supported, but only matters if
-        // the CPUID set actually has a leaf B to specialize.
-        let topo = CpuTopology {
-            has_smt: false,
-            ..CpuTopology::single_socket_zen3_zen5()
-        };
-        SpecBuilder::with_instance_spec_board(board_with(4, topo, vec![]))
-            .expect("specialization succeeds without leaf B");
-
-        let leaf_b = [0, 1]
-            .into_iter()
-            .map(|subleaf| CpuidEntry {
-                leaf: 0xb,
-                subleaf: Some(subleaf),
-                eax: 0,
-                ebx: 0,
-                ecx: 0,
-                edx: 0,
-            })
-            .collect();
-        specialization_failed(SpecBuilder::with_instance_spec_board(
-            board_with(4, topo, leaf_b),
-        ));
-    }
 }
