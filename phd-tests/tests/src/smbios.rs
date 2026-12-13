@@ -102,16 +102,6 @@ async fn guest_smbios_single_socket_no_smt(ctx: &TestCtx) {
     );
     test_topo.max_vcpus_sharing_l3 /= 2;
 
-    // This is unconditional, and you'd think to just make phd_skip!()
-    // top-level. It's hard to avoid unused code warnings from the macro
-    // expansion that way, so this will do for now.
-    if !test_topo.has_smt {
-        phd_skip!(
-            "propolis-server does not yet support \
-             guest topologies with has_smt=false"
-        );
-    }
-
     let vm = super::launch_test_vm_with_topo(
         ctx,
         "guest_smbios_single_socket_no_smt",
