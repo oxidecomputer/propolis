@@ -456,7 +456,7 @@ impl Specializer {
                                         leaf,
                                         value: max_vcpus_sharing_l3,
                                         why: Some(
-                                            "too many vCPUs sharing L3 than \
+                                            "more vCPUs sharing L3 than \
                                             leaf 4 can express",
                                         ),
                                     },
@@ -521,6 +521,13 @@ impl Specializer {
                     // This is also the last level described by this leaf and
                     // so covers the whole range of (possibly sparse) APIC IDs.
                     let core_shift = self.apic_id_width();
+                    if core_shift > 0b1_1111 {
+                        return Err(SpecializeError::IncompatibleTopology {
+                            leaf,
+                            value: core_shift,
+                            why: Some("Leaf B.1 CoreMaskWidth above 31 bits?"),
+                        });
+                    }
                     set.insert(
                         CpuidIdent::subleaf(leaf, 1),
                         CpuidValues {
@@ -842,16 +849,6 @@ mod test {
         spec.execute(base_set(vendor)).unwrap()
     }
 
-    /// Returns (initial APIC ID from leaf 1, leaf B core-level shift, leaf B
-    /// x2APIC ID, number of APIC IDs sharing L3 per the vendor's cache leaf).
-    fn topo(vendor: CpuidVendor, set: &CpuidSet) -> (u32, u32, u32, u32) {
-        let (cache_leaf, _) = cache_leaf(vendor);
-        let leaf1 = set.get(CpuidIdent::leaf(1)).unwrap();
-        let leafb = set.get(CpuidIdent::subleaf(0xb, 1)).unwrap();
-        let l3 = set.get(CpuidIdent::subleaf(cache_leaf, 1)).unwrap();
-        (leaf1.ebx >> 24, leafb.eax, leafb.edx, ((l3.eax >> 14) & 0xfff) + 1)
-    }
-
     /// The number of APIC IDs the vendor's cache leaf reports sharing an L3
     /// shared by `n` vCPUs.
     fn expected_l3_sharing(vendor: CpuidVendor, n: u32) -> u32 {
@@ -861,6 +858,39 @@ mod test {
         } else {
             // AMD Ext1D reports the count directly
             n
+        }
+    }
+
+    /// A digest of the CPU/cache topology described by a set of CPUID leaves.
+    #[derive(Debug, Copy, Clone, PartialEq)]
+    struct TopoDesc {
+        /// The xAPIC ID from leaf 1.
+        xapic_id: u32,
+        /// The leaf B core-level shift.
+        core_shift: u32,
+        /// The leaf B x2APIC ID.
+        x2apic_id: u32,
+        /// The number of APIC IDs sharing an L3 cache. This either comes from
+        /// leaf 4 (Intel) or leaf 8000_001D (AMD)
+        l3_sharing: u32,
+    }
+
+    fn topo(vendor: CpuidVendor, set: &CpuidSet) -> TopoDesc {
+        let (cache_leaf, _) = cache_leaf(vendor);
+        let leaf1 = set.get(CpuidIdent::leaf(1)).unwrap();
+        let leafb = set.get(CpuidIdent::subleaf(0xb, 1)).unwrap();
+        // double-check we're reading the "core" `HierarchyLevel`/`DOMAIN_TYPE`
+        assert_eq!((leafb.ecx >> 8) & 0xff, 2);
+        let l3 = set.get(CpuidIdent::subleaf(cache_leaf, 1)).unwrap();
+        // double-check we're reading an L3 cache description (leaves 4 and
+        // 8000_001D use the same type/level encoding)
+        assert_eq!(l3.eax & 0x7f, 0x63);
+
+        TopoDesc {
+            xapic_id: leaf1.ebx >> 24,
+            core_shift: leafb.eax,
+            x2apic_id: leafb.edx,
+            l3_sharing: ((l3.eax >> 14) & 0xfff) + 1,
         }
     }
 
@@ -881,7 +911,12 @@ mod test {
                 implicit.is_equivalent_to(&explicit).unwrap();
                 assert_eq!(
                     topo(vendor, &explicit),
-                    (id as u32, 2, id as u32, 4),
+                    TopoDesc {
+                        xapic_id: id as u32,
+                        core_shift: 2,
+                        x2apic_id: id as u32,
+                        l3_sharing: 4,
+                    },
                     "{vendor} vCPU {id}"
                 );
             }
@@ -895,18 +930,15 @@ mod test {
         for vendor in VENDORS {
             for id in [0, 2, 4, 6] {
                 let set = specialize(vendor, 4, Some(6), id);
-                let (_, _, x2apic_id, l3_sharing) = topo(vendor, &set);
+                let TopoDesc { x2apic_id, l3_sharing, .. } = topo(vendor, &set);
 
                 assert_eq!(
                     l3_sharing,
                     expected_l3_sharing(vendor, 7),
                     "{vendor} vCPU {id}"
                 );
-                assert_eq!(
-                    x2apic_id >> sharing_bits(l3_sharing),
-                    0,
-                    "{vendor} vCPU {id}"
-                );
+                let share_id = sharing_bits(l3_sharing);
+                assert_eq!(x2apic_id >> share_id, 0, "{vendor} vCPU {id}");
             }
         }
     }
@@ -916,11 +948,11 @@ mod test {
         for vendor in VENDORS {
             for id in [0, 1, 256, 257] {
                 let set = specialize(vendor, 4, Some(257), id);
-                let (initial_id, core_shift, x2apic_id, l3_sharing) =
+                let TopoDesc { xapic_id, core_shift, x2apic_id, l3_sharing } =
                     topo(vendor, &set);
 
                 // Leaf 1 can only report the low 8 bits of the APIC ID.
-                assert_eq!(initial_id, id as u32 & 0xff, "{vendor} vCPU {id}");
+                assert_eq!(xapic_id, id as u32 & 0xff, "{vendor} vCPU {id}");
                 assert_eq!(x2apic_id, id as u32, "{vendor} vCPU {id}");
 
                 // All vCPUs must appear to be in the same package...
@@ -934,11 +966,8 @@ mod test {
                     expected_l3_sharing(vendor, 258),
                     "{vendor} vCPU {id}"
                 );
-                assert_eq!(
-                    x2apic_id >> sharing_bits(l3_sharing),
-                    0,
-                    "{vendor} vCPU {id}"
-                );
+                let share_id = sharing_bits(l3_sharing);
+                assert_eq!(x2apic_id >> share_id, 0, "{vendor} vCPU {id}");
             }
         }
     }
@@ -958,11 +987,12 @@ mod test {
                     .with_max_vcpuid(257)
                     .execute(base_set(vendor))
                     .unwrap();
-                let (_, _, x2apic_id, l3_sharing) = topo(vendor, &set);
+                let TopoDesc { x2apic_id, l3_sharing, .. } = topo(vendor, &set);
                 assert_eq!(l3_sharing, 16, "{vendor} vCPU {id}");
+                let share_id = sharing_bits(l3_sharing);
                 assert_eq!(
-                    x2apic_id >> sharing_bits(l3_sharing),
-                    id as u32 >> 16_u32.ilog2(),
+                    x2apic_id >> share_id,
+                    id as u32 >> share_id,
                     "{vendor} vCPU {id}"
                 );
             }
@@ -1186,7 +1216,8 @@ mod test {
 
                         // Next the vendor-specific cache topology leaves:
                         // Std4 (Intel), Ext1D (AMD)
-                        let (_, _, x2apic_id, l3_sharing) = topo(vendor, &set);
+                        let TopoDesc { x2apic_id, l3_sharing, .. } =
+                            topo(vendor, &set);
                         assert_eq!(
                             l3_sharing,
                             expected_l3_sharing(vendor, u32::from(num_vcpu))

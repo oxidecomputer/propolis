@@ -29,6 +29,7 @@ memory = 1024
 # The vCPU topology to expose to the guest:
 # - single_socket: all vCPUs in one socket with SMT enabled (default)
 # - legacy_single_thread_sockets: each vCPU as a separate socket with SMT disabled
+# cpu_topology = "single_socket"
 
 # Assign specific (possibly sparse) IDs to the vCPUs, which bhyve also uses as
 # their APIC IDs. There must be `cpus` entries, including 0 (default: 0..cpus)
