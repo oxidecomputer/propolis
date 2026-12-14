@@ -7235,6 +7235,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+ "similar",
  "slog",
  "slog-async",
  "slog-bunyan",

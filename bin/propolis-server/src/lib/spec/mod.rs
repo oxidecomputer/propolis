@@ -79,6 +79,9 @@ pub(crate) mod api_spec_v6;
 pub(crate) mod api_spec_v9;
 pub(crate) mod builder;
 
+#[cfg(test)]
+mod cpuid_snapshot;
+
 /// An error that can arise in converting
 /// `propolis_api_types::instance_spec::InstanceSpec` to a propolis-server
 /// `Spec`. To date, this is a subset of the errors that can arise in converting
