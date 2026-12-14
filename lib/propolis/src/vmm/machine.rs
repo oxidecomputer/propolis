@@ -68,12 +68,6 @@ impl Machine {
         self.vcpus.len()
     }
 
-    /// The highest vCPU ID in the machine. vCPU IDs may be sparse, so this
-    /// can exceed `num_vcpus() - 1`.
-    pub fn max_vcpu_id(&self) -> i32 {
-        self.vcpus.last().expect("machine has at least one vCPU").id
-    }
-
     /// vCPU IDs of the machine's vCPUs, in ascending order.
     pub fn vcpu_ids(&self) -> Vec<u32> {
         self.vcpus

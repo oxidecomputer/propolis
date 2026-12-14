@@ -3,9 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU16;
 
 use cpuid_utils::{CpuidIdent, CpuidMapInsertError, CpuidSet, CpuidValues};
+
+use crate::topology::ApicIdLayout;
 
 /// Convert a [bhyve_api::vcpu_cpuid_entry] into an ([CpuidIdent],
 /// [CpuidValues]) tuple, suitable for insertion into a [CpuidSet].
@@ -35,7 +36,7 @@ pub fn from_raw(
 pub enum SpecializeError {
     #[error("unsupported cache level")]
     UnsupportedCacheLevel,
-    #[error("missing vcpu id")]
+    #[error("vCPU ID not present in APIC ID layout")]
     MissingVcpuId,
     #[error("unable to specialize leaf {leaf:08x}, {why:?} value={value:x}")]
     IncompatibleTopology { leaf: u32, value: u32, why: Option<&'static str> },
@@ -46,121 +47,29 @@ pub enum SpecializeError {
     },
 }
 
-/// Indicates how many vCPUs an L3 cache is shared across.
-enum L3Sharing {
-    All,
-    Max(NonZeroU16),
-}
-
 /// Specialize a set of cpuid leafs for provided attributes.
 ///
 /// This includes things such as a CPU topology (cores/threads/etc), a given
 /// vCPU ID (APIC, core/thread ID, etc), or other info tidbits.
+#[derive(Default)]
 pub struct Specializer {
-    num_vcpu: NonZeroU16,
-    max_vcpuid: Option<u32>,
-    vcpuid: Option<i32>,
-    has_smt: bool,
-    l3_sharing: L3Sharing,
     cpu_topo_populate: BTreeSet<TopoKind>,
     cpu_topo_clear: BTreeSet<TopoKind>,
 }
 impl Specializer {
-    pub fn new(count: NonZeroU16) -> Self {
-        Self {
-            num_vcpu: count,
-            max_vcpuid: None,
-            vcpuid: None,
-            has_smt: false,
-            l3_sharing: L3Sharing::All,
-            cpu_topo_populate: BTreeSet::new(),
-            cpu_topo_clear: BTreeSet::new(),
-        }
-    }
-
-    /// Specify the largest vCPU ID in the instance.
-    ///
-    /// bhyve uses a vCPU's ID as its APIC ID. If the instance's vCPU IDs are
-    /// not contiguous from 0, the topology information must cover the whole
-    /// range of APIC IDs rather than just the number of vCPUs.
-    ///
-    /// If this is not specified, vCPU IDs are assumed to be contiguous.
-    pub fn with_max_vcpuid(self, max_vcpuid: i32) -> Self {
-        let max_vcpuid =
-            u32::try_from(max_vcpuid).expect("vCPU IDs are non-negative");
-        Self { max_vcpuid: Some(max_vcpuid), ..self }
-    }
-
-    /// Specify vCPU ID to specialize for
-    pub fn with_vcpuid(self, vcpuid: i32) -> Self {
-        // bhyve vCPU IDs may be sparse, so this can't be checked against the
-        // vCPU count.
-        assert!(vcpuid >= 0);
-        Self { vcpuid: Some(vcpuid), ..self }
-    }
-
-    /// The number of APIC IDs spanned by the instance's vCPUs: one more than
-    /// the largest vCPU ID, or the number of vCPUs if IDs are contiguous.
-    fn apic_id_span(&self) -> u32 {
-        let num_vcpu = u32::from(self.num_vcpu.get());
-        match self.max_vcpuid {
-            Some(max) => num_vcpu.max(max + 1),
-            None => num_vcpu,
-        }
-    }
-
-    /// The number of bits needed to identify a vCPU within its package. This is
-    /// the minimum number of bits needed to address [`Self::apic_id_span()`],
-    /// with at least one bit for the thread level if SMT is enabled.
-    fn apic_id_width(&self) -> u32 {
-        let width = self.apic_id_span().next_power_of_two().trailing_zeros();
-        if self.has_smt {
-            width.max(1)
-        } else {
-            width
-        }
+    pub fn new() -> Self {
+        Default::default()
     }
 
     /// Specify CPU topology types to render into the specialized [CpuidSet]
     ///
-    /// Without an explicit CPU topology to be specialized for, the resulting
-    /// CPUID leaves will indicate `num_vcpu`-many sockets each with one thread.
+    /// Leaves not specified here are left as they are in the input set (or
+    /// cleared, if specified with [`Self::clear_cpu_topo()`]).
     pub fn with_cpu_topo(
         self,
-        has_smt: bool,
         populate: impl Iterator<Item = TopoKind>,
     ) -> Self {
-        let mut cpu_topo_populate = BTreeSet::new();
-
-        for t in populate {
-            cpu_topo_populate.insert(t);
-        }
-
-        Self { has_smt, cpu_topo_populate, ..self }
-    }
-
-    /// Specify cache topology to be used for the specialized [CpuidSet]
-    ///
-    /// Without an explicit cache topology to be specialized for, the resulting
-    /// CPUID leaves will indicate L1/L2 caches shared according to SMT and an
-    /// L3 cache shared across all vCPUs.
-    pub fn with_cache_topo(self, max_vcpus_sharing_l3: NonZeroU16) -> Self {
-        Self { l3_sharing: L3Sharing::Max(max_vcpus_sharing_l3), ..self }
-    }
-
-    /// Returns the max number of vCPUs sharing an L3 cache.
-    ///
-    /// By default we present a cache topology where the L3 cache is
-    /// shared across all vCPUs, unless an explicit cap has been set
-    /// with [`Self::with_cache_topo()`].
-    fn max_vcpus_sharing_l3(&self) -> u32 {
-        match self.l3_sharing {
-            // Guests find the vCPUs sharing this cache by
-            // masking off low bits of their APIC IDs, so this
-            // must span all of them.
-            L3Sharing::All => self.apic_id_span(),
-            L3Sharing::Max(max) => u32::from(max.get()),
-        }
+        Self { cpu_topo_populate: populate.collect(), ..self }
     }
 
     /// Specify CPU topology types to clear from the specialized [CpuidSet]
@@ -169,38 +78,41 @@ impl Specializer {
     /// CPU vendor.  Without populating it with generated data (via
     /// [`Self::with_cpu_topo()`]), those leafs can be cleared out.
     pub fn clear_cpu_topo(self, clear: impl Iterator<Item = TopoKind>) -> Self {
-        let mut cpu_topo_clear = BTreeSet::new();
-        for t in clear {
-            cpu_topo_clear.insert(t);
-        }
-
-        Self { cpu_topo_clear, ..self }
+        Self { cpu_topo_clear: clear.collect(), ..self }
     }
 
-    /// Given the attributes and modifiers specified in this [Specializer],
-    /// render an updated [CpuidSet] reflecting those data.
+    /// Render an updated [CpuidSet] using the details described in `layout` for
+    /// the vCPU with APIC ID `apic_id`.
     pub fn execute(
-        self,
+        &self,
         mut set: CpuidSet,
+        layout: &ApicIdLayout,
+        apic_id: u32,
     ) -> Result<CpuidSet, SpecializeError> {
-        // apply any requested topo info fixups
-        self.fix_cpu_topo(&mut set)?;
+        if !layout.contains(apic_id) {
+            return Err(SpecializeError::MissingVcpuId);
+        }
 
-        // APIC ID based on vcpuid
-        if let Some(vcpuid) = self.vcpuid {
-            if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
-                // bits 31:24 contain initial APIC ID. With x2APIC IDs above
-                // 255, this holds only the low 8 bits, as on hardware; guests
-                // use leaf B (or 1F) for the full x2APIC ID.
-                ent.ebx &= !0xff000000;
-                ent.ebx |= ((vcpuid as u32) & 0xff) << 24;
-            }
+        // apply any requested topo info fixups
+        self.fix_cpu_topo(&mut set, layout, apic_id)?;
+
+        if let Some(ent) = set.get_mut(CpuidIdent::leaf(1)) {
+            // bits 31:24 contain initial APIC ID. With x2APIC IDs above 255,
+            // this holds only the low 8 bits, as on hardware; guests use leaf
+            // B (or 1F) for the full x2APIC ID.
+            ent.ebx &= !0xff000000;
+            ent.ebx |= (apic_id & 0xff) << 24;
         }
 
         Ok(set)
     }
 
-    fn fix_cpu_topo(&self, set: &mut CpuidSet) -> Result<(), SpecializeError> {
+    fn fix_cpu_topo(
+        &self,
+        set: &mut CpuidSet,
+        layout: &ApicIdLayout,
+        apic_id: u32,
+    ) -> Result<(), SpecializeError> {
         // APM volume 3, "CPUID Fn8000_0008_ECX Size Identifiers". Mask of both
         // ApicIdSize and NC. Note that starting with AMD Family 1Ah (Turin),
         // NC was widened from ECX[7:0] to ECX[11:0] to accomodate Dense Turin
@@ -209,13 +121,6 @@ impl Specializer {
         // APM volume 3, "CPUID Fn8000_001D_EAX_x[N:0] Cache Properties". Mask
         // of NumSharingCache.
         const EXT1D_EAX_NUM_SHARING_CACHE_MASK: u32 = 0x03_ff_c0_00;
-
-        // The number of logical threads available to the guest.
-        let num_vcpu = u32::from(self.num_vcpu.get());
-
-        // The number of APIC IDs spanned by the guest's vCPUs. This is
-        // `num_vcpu` unless the vCPU IDs are sparse.
-        let apic_id_span = self.apic_id_span();
 
         for topo in self.cpu_topo_populate.union(&self.cpu_topo_clear) {
             let leaf = *topo as u32;
@@ -331,8 +236,8 @@ impl Specializer {
                     // logical processor. Both the SDM and APM indicate that EBX[23:16]
                     // is only valid if the HTT bit is set.
                     //
-                    // This is functionally always set: even with `!has_smt` or
-                    // `num_vcpu == 1`, an operating system can discover that there
+                    // This is functionally always set: even without SMT or with
+                    // one vCPU, an operating system can discover that there
                     // is only one logical processor in many ways, including via
                     // leaf 1's LogicalProcessorCount being one.
                     //
@@ -343,17 +248,16 @@ impl Specializer {
                     // core, rather than two.
                     ent.edx |= LEAF1_EDX_HTT;
                     // EBX[23:16] - Maximum number of addressable IDs for logical
-                    // CPUs in this package, covering the span of their APIC IDs
-                    // (saturated to 255).
+                    // CPUs in this package (saturated to 255).
                     //
                     // On Intel, the addressable IDs are reported as powers-of-2
                     // (e.g., a 6-core, 12 thread would report 16 here). AMD
                     // refers to this field as LogicalProcessorCount and reports
                     // the actual count.
                     let lproc = if vendor.is_intel() {
-                        1 << self.apic_id_width()
+                        layout.ids_per_package()
                     } else {
-                        apic_id_span
+                        layout.threads_per_package()
                     };
                     ent.ebx &= !LEAF1_EBX_LPROC_MASK;
                     ent.ebx |= lproc.min(0xff) << 16;
@@ -377,18 +281,10 @@ impl Specializer {
                     // Leaf 1 EBX[23:16] reports the maximum number of
                     // addressable IDs for logical CPUs in this package, while
                     // leaf 4 EAX[31:26] reports the same but for physical cores
-                    // in the package (zero-based). Again, we want this to cover
-                    // the whole (possibly sparse) span of APIC IDs.
-                    //
-                    // When SMT is enabled, sibling threads in a core differ in
-                    // their APIC IDs in just the last bit. We currently enforce
-                    // sparse APIC ID layouts with SMT always provide sibling
-                    // threads in pairs (2n, 2n + 1) but legacy layouts always
-                    // provided `has_smt: true` even with odd vCPU counts. But
-                    // since this field is not a direct count but rather the
-                    // _addressable_ IDs, we're dealing with powers-of-two.
-                    let smt_width = u32::from(self.has_smt);
-                    let cores = 1u32 << (self.apic_id_width() - smt_width);
+                    // in the package (zero-based). Both are addressable IDs, so
+                    // powers of two covering the package's (possibly sparse)
+                    // APIC IDs: the package-level bits above the SMT bits.
+                    let cores = layout.core_ids_per_package();
 
                     // Bits 31-26 can only express up to 64 cores. Hardware
                     // with more cores than that saturates the field, and OSes
@@ -430,7 +326,8 @@ impl Specializer {
                         // processor)
                         subleaf.eax |= (cores.min(LEAF4_MAX_CORES) - 1) << 26;
 
-                        // L1/L2 shared by SMT siblings, L3 shared by whole VM.
+                        // L1/L2 shared by SMT siblings, L3 by the vCPUs in
+                        // the layout's L3 domain.
                         //
                         // Per Intel SDM, EAX[25:14] is "Maximum number of
                         // addressable IDs for logical processors sharing this
@@ -438,23 +335,18 @@ impl Specializer {
                         // power of 2 >= that value gives the APIC ID mask width.
                         if level < 3 {
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
-                            if self.has_smt {
-                                // 2 logical processors share L1/L2 so (1 + 1) = 2
-                                subleaf.eax |= 1 << 14;
-                            }
+                            subleaf.eax |=
+                                (layout.threads_per_core() - 1) << 14;
                         } else {
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
                             // Like the core count, this is a number of
                             // addressable IDs, which hardware reports as a
-                            // power of two.
-                            let max_vcpus_sharing_l3 =
-                                self.max_vcpus_sharing_l3().next_power_of_two();
-                            let shifted_vcpu = (max_vcpus_sharing_l3 - 1) << 14;
-                            if shifted_vcpu & !LEAF4_EAX_VCPU_MASK != 0 {
+                            // power of two: the IDs in an L3 domain.
+                            if layout.l3_shift() > 12 {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
                                         leaf,
-                                        value: max_vcpus_sharing_l3,
+                                        value: layout.ids_per_l3(),
                                         why: Some(
                                             "more vCPUs sharing L3 than \
                                             leaf 4 can express",
@@ -462,15 +354,11 @@ impl Specializer {
                                     },
                                 );
                             }
-                            subleaf.eax |= shifted_vcpu;
+                            subleaf.eax |= (layout.ids_per_l3() - 1) << 14;
                         }
                     }
                 }
                 TopoKind::StdB => {
-                    let Some(vcpuid) = self.vcpuid.map(|id| id as u32) else {
-                        return Err(SpecializeError::MissingVcpuId);
-                    };
-
                     // The defined bits in leaf B EAX and EBX agree across Intel
                     // and AMD, but the exact names differ.
                     //
@@ -490,29 +378,22 @@ impl Specializer {
                     // threads per core.
                     //
                     // Without SMT, there's one thread per core and nothing
-                    // to shift off.
-                    let (smt_shift, threads_per_core) = if self.has_smt {
-                        (1, 2)
-                    } else {
-                        // Note that setting smt_shift=0 here means that
-                        // leaf B.0 EAX will be all-zero. The APM and SDM both
-                        // say that querying an invalid leaf returns EAX=0, but
-                        // neither document says that EAX=0 itself implies an
-                        // invalid leaf. The SDM *does* state that EBX[15:0]=0
-                        // implies an invalid leaf.
-                        //
-                        // For AMD's part, PPRs and CPUID dumps online agree
-                        // about hardware behavior: if SMT is disabled, subleaf
-                        // 0 returns 0 for `smt_shift`.
-                        (0, 1)
-                    };
+                    // to shift off. Note that this means leaf B.0 EAX will be
+                    // all-zero. The APM and SDM both say that querying an
+                    // invalid leaf returns EAX=0, but neither document says
+                    // that EAX=0 itself implies an invalid leaf. The SDM
+                    // *does* state that EBX[15:0]=0 implies an invalid leaf.
+                    //
+                    // For AMD's part, PPRs and CPUID dumps online agree about
+                    // hardware behavior: if SMT is disabled, subleaf 0 returns
+                    // 0 for the shift.
                     set.insert(
                         CpuidIdent::subleaf(leaf, 0),
                         CpuidValues {
-                            eax: smt_shift,
-                            ebx: threads_per_core,
+                            eax: layout.smt_shift(),
+                            ebx: layout.threads_per_core(),
                             ecx: 0x100,
-                            edx: vcpuid,
+                            edx: apic_id,
                         },
                     )?;
 
@@ -520,7 +401,7 @@ impl Specializer {
                     // of bits in an APIC ID shared by cores within a package.
                     // This is also the last level described by this leaf and
                     // so covers the whole range of (possibly sparse) APIC IDs.
-                    let core_shift = self.apic_id_width();
+                    let core_shift = layout.package_shift();
                     if core_shift > 0b1_1111 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
@@ -532,9 +413,9 @@ impl Specializer {
                         CpuidIdent::subleaf(leaf, 1),
                         CpuidValues {
                             eax: core_shift,
-                            ebx: num_vcpu,
+                            ebx: layout.threads_per_package(),
                             ecx: 0x201,
-                            edx: vcpuid,
+                            edx: apic_id,
                         },
                     )?;
 
@@ -544,7 +425,7 @@ impl Specializer {
                     // the queried subleaf in ECX[7:0] and x2APIC ID in EDX.
                     set.insert(
                         CpuidIdent::subleaf(leaf, 2),
-                        CpuidValues { eax: 0, ebx: 0, ecx: 2, edx: vcpuid },
+                        CpuidValues { eax: 0, ebx: 0, ecx: 2, edx: apic_id },
                     )?;
                 }
                 TopoKind::Std1F => {
@@ -562,10 +443,10 @@ impl Specializer {
                     // this and derive the APIC ID layout from ApicIdSize below
                     // when it is non-zero, and prefer leaf B over this leaf
                     // entirely when it is present.
-                    ext_8h.ecx |= num_vcpu.min(0x1000) - 1;
+                    ext_8h.ecx |= layout.threads_per_package().min(0x1000) - 1;
                     // Like leaf B's core shift, this must cover the whole range
                     // of (possibly sparse) APIC IDs, not just the vCPU count.
-                    let apic_id_size = self.apic_id_width();
+                    let apic_id_size = layout.package_shift();
                     if apic_id_size > 0b1111 {
                         return Err(SpecializeError::IncompatibleTopology {
                             leaf,
@@ -594,23 +475,12 @@ impl Specializer {
 
                         let num_sharing_cache = match cache_level {
                             // CacheLevel = Level 1 or Level 2
-                            0b001 | 0b010 => {
-                                if self.has_smt {
-                                    2
-                                } else {
-                                    1
-                                }
-                            }
-                            // CacheLevel = Level 3
-                            0b011 => {
-                                // Clamp only for L3 caches to preserve existing
-                                // 2-way shared L1/L2 for instances that had
-                                // Ext1D, 1 vCPU, and also have has_smt=true.
-                                std::cmp::min(
-                                    self.max_vcpus_sharing_l3(),
-                                    apic_id_span,
-                                )
-                            }
+                            0b001 | 0b010 => layout.threads_per_core(),
+                            // CacheLevel = Level 3. Note this can be fewer
+                            // than share L1/L2 (one vCPU with SMT, as legacy
+                            // topologies have); that's preserved for existing
+                            // instances.
+                            0b011 => layout.threads_per_l3(),
                             other => {
                                 return Err(
                                     SpecializeError::IncompatibleTopology {
@@ -624,13 +494,7 @@ impl Specializer {
                             }
                         };
 
-                        let shifted_num_sharing_cache =
-                            (num_sharing_cache - 1) << 14;
-
-                        if shifted_num_sharing_cache
-                            & !EXT1D_EAX_NUM_SHARING_CACHE_MASK
-                            != 0
-                        {
+                        if num_sharing_cache - 1 > 0xfff {
                             return Err(
                                 SpecializeError::IncompatibleTopology {
                                     leaf: 0x8000_001d,
@@ -644,11 +508,10 @@ impl Specializer {
                         }
 
                         entry.eax &= !EXT1D_EAX_NUM_SHARING_CACHE_MASK;
-                        entry.eax |= shifted_num_sharing_cache;
+                        entry.eax |= (num_sharing_cache - 1) << 14;
                     }
                 }
                 TopoKind::Ext1E => {
-                    let id = self.vcpuid.unwrap_or(0) as u32;
                     // EBX bits 15:8 hold the zero-based threads per compute
                     // unit, and bits 7:0 the compute unit ID. A "compute unit"
                     // is "one or more physical cores", so it is an arbitrary
@@ -662,14 +525,14 @@ impl Specializer {
                     // leaf B when it is present. A coarser compute unit would
                     // not help: guests read the threads per compute unit as the
                     // number of SMT siblings.
-                    let (threads_per_cu, compute_unit_id) =
-                        if self.has_smt { (2, id >> 1) } else { (1, id) };
+                    let threads_per_cu = layout.threads_per_core();
+                    let compute_unit_id = apic_id >> layout.smt_shift();
                     let ebx =
                         ((threads_per_cu - 1) << 8) | (compute_unit_id & 0xff);
                     set.insert(
                         CpuidIdent::leaf(leaf),
                         CpuidValues {
-                            eax: id,
+                            eax: apic_id,
                             ebx,
                             // ECX set to 0 indicates that there is one node in
                             // the virtual CPU socket, and that the current
@@ -764,6 +627,7 @@ pub fn parse_brand_string(
 mod test {
     use super::*;
     use cpuid_utils::CpuidVendor;
+    use std::num::NonZeroU16;
 
     const VENDORS: [CpuidVendor; 2] = [CpuidVendor::Intel, CpuidVendor::Amd];
 
@@ -805,6 +669,26 @@ mod test {
         set
     }
 
+    /// A layout of `num_vcpu` APIC IDs, with one L3 shared by all of them.
+    /// The IDs are contiguous from 0, or if `max_vcpuid` is given, split
+    /// between the bottom and top of `0..=max_vcpuid`.
+    fn layout(
+        num_vcpu: u16,
+        has_smt: bool,
+        max_vcpuid: Option<i32>,
+    ) -> ApicIdLayout {
+        let n = u32::from(num_vcpu);
+        let ids: Vec<u32> = match max_vcpuid {
+            None => (0..n).collect(),
+            Some(max) => {
+                let max = max as u32;
+                let low = n.div_ceil(2);
+                (0..low).chain(max + 1 - (n - low)..=max).collect()
+            }
+        };
+        ApicIdLayout::from_ids(ids, has_smt, None).unwrap()
+    }
+
     fn specialize(
         vendor: CpuidVendor,
         num_vcpu: u16,
@@ -840,13 +724,14 @@ mod test {
         topo: impl Iterator<Item = TopoKind>,
         id: i32,
     ) -> CpuidSet {
-        let mut spec = Specializer::new(NonZeroU16::new(num_vcpu).unwrap())
-            .with_vcpuid(id)
-            .with_cpu_topo(has_smt, topo);
-        if let Some(max) = max_vcpuid {
-            spec = spec.with_max_vcpuid(max);
-        }
-        spec.execute(base_set(vendor)).unwrap()
+        Specializer::new()
+            .with_cpu_topo(topo)
+            .execute(
+                base_set(vendor),
+                &layout(num_vcpu, has_smt, max_vcpuid),
+                u32::try_from(id).unwrap(),
+            )
+            .unwrap()
     }
 
     /// The number of APIC IDs the vendor's cache leaf reports sharing an L3
@@ -901,34 +786,11 @@ mod test {
     }
 
     #[test]
-    fn contiguous_ids_unchanged_by_max_vcpuid() {
-        // Specifying the max vCPU ID for a contiguous set of IDs must not
-        // change what guests see.
-        for vendor in VENDORS {
-            for id in 0..4 {
-                let implicit = specialize(vendor, 4, None, id);
-                let explicit = specialize(vendor, 4, Some(3), id);
-                implicit.is_equivalent_to(&explicit).unwrap();
-                assert_eq!(
-                    topo(vendor, &explicit),
-                    TopoDesc {
-                        xapic_id: id as u32,
-                        core_shift: 2,
-                        x2apic_id: id as u32,
-                        l3_sharing: 4,
-                    },
-                    "{vendor} vCPU {id}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn sparse_ids_share_l3() {
         // If we have sparse IDs spanning fewer APIC IDs than an L3 can be
         // shared by, that should be reflected in the cache topology.
         for vendor in VENDORS {
-            for id in [0, 2, 4, 6] {
+            for id in [0, 1, 5, 6] {
                 let set = specialize(vendor, 4, Some(6), id);
                 let TopoDesc { x2apic_id, l3_sharing, .. } = topo(vendor, &set);
 
@@ -973,29 +835,48 @@ mod test {
     }
 
     #[test]
+    fn vcpu_not_in_layout() {
+        let layout =
+            ApicIdLayout::from_ids([0, 1, 256, 257], true, None).unwrap();
+        for id in [2, 255, 258] {
+            let res = Specializer::new().execute(
+                base_set(CpuidVendor::Amd),
+                &layout,
+                id,
+            );
+            assert!(
+                matches!(res, Err(SpecializeError::MissingVcpuId)),
+                "APIC ID {id}"
+            );
+        }
+    }
+
+    #[test]
     fn sparse_ids_capped_l3() {
+        let nz = |n| NonZeroU16::new(n).unwrap();
+        let layout =
+            ApicIdLayout::from_ids([0, 1, 256, 257], true, Some(nz(16)))
+                .unwrap();
         for vendor in VENDORS {
-            for id in [0, 1, 256, 257] {
-                let (_, cache_kind) = cache_leaf(vendor);
-                let set = Specializer::new(NonZeroU16::new(4).unwrap())
-                    .with_vcpuid(id)
-                    .with_cpu_topo(
-                        true,
-                        [TopoKind::StdB, cache_kind].into_iter(),
-                    )
-                    .with_cache_topo(NonZeroU16::new(16).unwrap())
-                    .with_max_vcpuid(257)
-                    .execute(base_set(vendor))
+            let (_, cache_kind) = cache_leaf(vendor);
+            let l3_domain = |id| {
+                let set = Specializer::new()
+                    .with_cpu_topo([TopoKind::StdB, cache_kind].into_iter())
+                    .execute(base_set(vendor), &layout, id)
                     .unwrap();
                 let TopoDesc { x2apic_id, l3_sharing, .. } = topo(vendor, &set);
-                assert_eq!(l3_sharing, 16, "{vendor} vCPU {id}");
-                let share_id = sharing_bits(l3_sharing);
-                assert_eq!(
-                    x2apic_id >> share_id,
-                    id as u32 >> share_id,
-                    "{vendor} vCPU {id}"
-                );
-            }
+                assert_eq!(x2apic_id, id, "{vendor} vCPU {id}");
+                // Intel reports the 16 IDs in each L3 domain, AMD the 2 that
+                // are populated in each.
+                let expected = if vendor.is_intel() { 16 } else { 2 };
+                assert_eq!(l3_sharing, expected, "{vendor} vCPU {id}");
+                x2apic_id >> sharing_bits(l3_sharing)
+            };
+            // vCPUs 0/1 share an L3, as do 256/257 but the two groups
+            // are separate L3 domains.
+            assert_eq!(l3_domain(0), l3_domain(1), "{vendor}");
+            assert_eq!(l3_domain(256), l3_domain(257), "{vendor}");
+            assert_ne!(l3_domain(0), l3_domain(256), "{vendor}");
         }
     }
 
@@ -1068,7 +949,7 @@ mod test {
         // Intel and AMD slightly differ in how Leaf 1 EBX[23:16] is
         // interpreted:
         //   Intel: Max Addressable IDs as power-of-two
-        //   AMD: The actual count
+        //   AMD: The actual count, even with sparse IDs
         // e.g., for a 6-core, 12 thread, Intel returns 16 and AMD 12.
         // Both saturate at 0xff.
         //
@@ -1079,8 +960,8 @@ mod test {
             (4, true, None, 4, 4),
             (6, true, None, 6, 8),
             (12, true, None, 12, 16),
-            (4, true, Some(129), 130, 0xff),
-            (4, false, Some(257), 0xff, 0xff),
+            (4, true, Some(129), 4, 0xff),
+            (4, false, Some(257), 4, 0xff),
             (300, false, None, 0xff, 0xff),
             (300, true, Some(511), 0xff, 0xff),
         ];
@@ -1150,19 +1031,17 @@ mod test {
             (4, PERF_TSC_SIZE | (2 << 12) | 3),
             (384, PERF_TSC_SIZE | (9 << 12) | 383),
         ] {
-            let set = Specializer::new(NonZeroU16::new(num_vcpu).unwrap())
-                .with_vcpuid(0)
-                .with_cpu_topo(true, [TopoKind::Ext8].into_iter())
-                .execute(base.clone())
+            let set = Specializer::new()
+                .with_cpu_topo([TopoKind::Ext8].into_iter())
+                .execute(base.clone(), &layout(num_vcpu, true, None), 0)
                 .unwrap();
             assert_eq!(ext8_ecx(set), ecx, "{num_vcpu} vCPUs");
         }
 
         // Make sure we clear extended NC bits too
-        let set = Specializer::new(NonZeroU16::new(4).unwrap())
-            .with_vcpuid(0)
+        let set = Specializer::new()
             .clear_cpu_topo([TopoKind::Ext8].into_iter())
-            .execute(base)
+            .execute(base, &layout(4, true, None), 0)
             .unwrap();
         assert_eq!(ext8_ecx(set), PERF_TSC_SIZE);
     }
@@ -1175,7 +1054,9 @@ mod test {
             {
                 for has_smt in [true, false] {
                     let last = i32::from(num_vcpu) - 1;
-                    for id in [0, 1, 255, last] {
+                    for id in
+                        [0, 1, 255, last].into_iter().filter(|&id| id <= last)
+                    {
                         let topo_leaves = match vendor {
                             CpuidVendor::Amd => [
                                 TopoKind::Std1,

@@ -64,6 +64,7 @@ use propolis_api_types::instance_spec::components::devices::MigrationFailureInje
 
 use propolis::cpuid::{SpecializeError, Specializer, TopoKind};
 use propolis::firmware::acpi::AcpiVariant;
+use propolis::topology::ApicIdLayout;
 #[cfg(feature = "falcon")]
 use propolis_api_types::instance_spec::components::{
     backends::DlpiNetworkBackend,
@@ -158,6 +159,8 @@ pub(crate) enum TopologyError {
     InvalidMaxSharingL3,
     #[error("vCPUs must evenly be distributed across sockets")]
     NonHomogeneousSockets,
+    #[error("non-legacy multi-socket unsupported")]
+    MultipleSockets,
     #[error("SMT requires even number of vCPUs")]
     InvalidThreadCount,
 }
@@ -266,7 +269,7 @@ pub(crate) struct VmTopology {
     spec: CpuTopology,
 
     legacy: bool,
-    cpuid_vcpus_per_package: NonZeroU16,
+    cpus: NonZeroU16,
     cpuid_max_vcpus_sharing_l3: NonZeroU16,
     smbios_core_count: u16,
     smbios_thread_count: u16,
@@ -283,9 +286,8 @@ impl VmTopology {
     ) -> Result<Self, TopologyError> {
         let CpuTopology { has_smt, sockets, max_vcpus_sharing_l3, .. } =
             spec_topology;
-        if cpus == 0 {
-            return Err(TopologyError::InvalidCpuCount);
-        }
+        let cpus_nz =
+            NonZeroU16::new(cpus).ok_or(TopologyError::InvalidCpuCount)?;
         if sockets == 0 {
             return Err(TopologyError::InvalidSocketCount);
         }
@@ -297,12 +299,11 @@ impl VmTopology {
         let legacy =
             spec_topology == CpuTopology::legacy_single_thread_sockets(cpus);
 
-        let cpuid_vcpus_per_package = if legacy {
-            NonZeroU16::new(cpus).expect("non-zero vCPUs")
-        } else {
-            NonZeroU16::new(cpus / sockets)
-                .expect("non-zero vCPUs evenly divided by non-zero sockets")
-        };
+        // Reject multiple sockets until non-legacy multi-package APIC ID
+        // layouts are properly supported.
+        if !legacy && sockets != 1 {
+            return Err(TopologyError::MultipleSockets);
+        }
 
         // There is (for now) a single SMBIOS Type 4 table describing all
         // vCPUs, regardless of the socket count.
@@ -326,7 +327,7 @@ impl VmTopology {
         Ok(Self {
             spec: spec_topology,
             legacy,
-            cpuid_vcpus_per_package,
+            cpus: cpus_nz,
             cpuid_max_vcpus_sharing_l3: max_vcpus_sharing_l3,
             smbios_core_count,
             smbios_thread_count: cpus,
@@ -387,12 +388,16 @@ impl VmTopology {
             }
         }
 
-        Specializer::new(self.cpuid_vcpus_per_package)
-            .with_cache_topo(self.cpuid_max_vcpus_sharing_l3)
-            .with_cpu_topo(self.spec.has_smt, leaves_to_set.into_iter())
-            .with_vcpuid(vcpuid)
+        let layout = ApicIdLayout::contiguous(
+            self.cpus,
+            self.spec.has_smt,
+            Some(self.cpuid_max_vcpus_sharing_l3),
+        );
+        let apic_id = u32::try_from(vcpuid).expect("vCPU IDs are non-negative");
+        Specializer::new()
+            .with_cpu_topo(leaves_to_set.into_iter())
             .clear_cpu_topo(leaves_to_clear.into_iter())
-            .execute(set)
+            .execute(set, &layout, apic_id)
     }
 
     /// The core count reported in the SMBIOS Type 4 (processor) table.
@@ -627,11 +632,10 @@ mod test {
     fn from_spec(
         cpus: u16,
         topo: CpuTopology,
-    ) -> Result<(u16, u16, u16, bool), TopologyError> {
+    ) -> Result<(u16, u16, bool), TopologyError> {
         let vm_topo = VmTopology::new(cpus, topo)?;
         assert_eq!(vm_topo.as_spec(), topo);
         Ok((
-            vm_topo.cpuid_vcpus_per_package.get(),
             vm_topo.smbios_core_count(),
             vm_topo.smbios_thread_count(),
             vm_topo.smbios_hardware_thread(),
@@ -640,15 +644,15 @@ mod test {
 
     #[test]
     fn legacy_topology() {
-        // The legacy topology, including with odd vCPU counts, specializes
-        // CPUID for vCPU-many sockets, but SMBIOS reports every vCPU as a
-        // core with no hardware threads.
+        // The legacy topology, including with odd vCPU counts, claims
+        // vCPU-many sockets, but SMBIOS reports every vCPU as a core with no
+        // hardware threads.
         for cpus in [1, 7, 8] {
             let topo = CpuTopology::legacy_single_thread_sockets(cpus);
             assert!(VmTopology::new(cpus, topo).unwrap().is_legacy());
             assert_eq!(
                 from_spec(cpus, topo),
-                Ok((cpus, cpus, cpus, false)),
+                Ok((cpus, cpus, false)),
                 "Legacy Topology {cpus} vCPUs"
             );
         }
@@ -658,14 +662,17 @@ mod test {
     fn non_legacy_topologies() {
         let smt = CpuTopology::single_socket_zen3_zen5();
         assert!(!VmTopology::new(8, smt).unwrap().is_legacy());
-        assert_eq!(from_spec(8, smt), Ok((8, 4, 8, true)));
+        assert_eq!(from_spec(8, smt), Ok((4, 8, true)));
         assert_eq!(from_spec(7, smt), Err(TopologyError::InvalidThreadCount));
 
         let no_smt = CpuTopology { has_smt: false, ..smt };
-        assert_eq!(from_spec(7, no_smt), Ok((7, 7, 7, false)));
+        assert_eq!(from_spec(7, no_smt), Ok((7, 7, false)));
 
         let two_sockets = CpuTopology { sockets: 2, ..smt };
-        assert_eq!(from_spec(8, two_sockets), Ok((4, 4, 8, true)));
+        assert_eq!(
+            from_spec(8, two_sockets),
+            Err(TopologyError::MultipleSockets)
+        );
         assert_eq!(
             from_spec(6, CpuTopology { sockets: 4, ..smt }),
             Err(TopologyError::NonHomogeneousSockets)
@@ -678,7 +685,9 @@ mod test {
 
         // A legacy topology for a different vCPU count is not legacy.
         let mismatched = CpuTopology::legacy_single_thread_sockets(4);
-        assert!(!VmTopology::new(8, mismatched).unwrap().is_legacy());
-        assert_eq!(from_spec(8, mismatched), Ok((2, 4, 8, true)));
+        assert_eq!(
+            from_spec(8, mismatched),
+            Err(TopologyError::MultipleSockets)
+        );
     }
 }

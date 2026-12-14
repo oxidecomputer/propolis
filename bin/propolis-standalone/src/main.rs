@@ -32,6 +32,7 @@ use propolis::hw::qemu::fwcfg;
 use propolis::hw::uart::{LpcUart, LpcUartMetadata};
 use propolis::hw::{ibmpc, qemu};
 use propolis::intr_pins::FuncPin;
+use propolis::topology::ApicIdLayout;
 use propolis::usdt::register_probes;
 use propolis::vcpu::Vcpu;
 use propolis::vmm::{Builder, Machine};
@@ -1245,7 +1246,6 @@ fn setup_instance(
             sockets
         );
     }
-    let cpus_per_socket = cpus / sockets;
 
     // A bit of a cheat here but we check that `vcpu_ids.len() == cpus`
     // above and the builder will verify no duplicates.
@@ -1692,21 +1692,15 @@ fn setup_instance(
         .add_cpuid(&mut base_profile)
         .context("failed to add hypervisor cpuid leaves")?;
 
-    let max_vcpuid = machine.max_vcpu_id();
-    for vcpu in machine.vcpus() {
-        let mut specializer = propolis::cpuid::Specializer::new(
-            std::num::NonZeroU16::new(cpus_per_socket).unwrap(),
-        )
-        .with_vcpuid(vcpu.id)
+    let layout = ApicIdLayout::from_ids(machine.vcpu_ids(), has_smt, None)
+        .context("invalid APIC ID layout")?;
+    let specializer = propolis::cpuid::Specializer::new()
         .clear_cpu_topo(cpuid::TopoKind::iter())
-        .with_cpu_topo(has_smt, cpuid::TopoKind::supported());
-        // The specializer currently can't deal with sparse vCPU IDs
-        // across multiple sockets (rejected above).
-        if sockets == 1 {
-            specializer = specializer.with_max_vcpuid(max_vcpuid);
-        }
+        .with_cpu_topo(cpuid::TopoKind::supported());
+    for vcpu in machine.vcpus() {
+        let apic_id = u32::try_from(vcpu.id).context("negative vCPU ID")?;
         let vcpu_profile = specializer
-            .execute(base_profile.clone())
+            .execute(base_profile.clone(), &layout, apic_id)
             .context("failed to specialize cpuid profile")?;
 
         vcpu.set_cpuid(vcpu_profile)?;
