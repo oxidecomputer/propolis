@@ -263,14 +263,13 @@ impl Spec {
 
 /// A fully resolved view of a VM's CPU topology based on the [`CpuTopology`]
 /// and CPU count requested in the instance spec.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct VmTopology {
     /// The CPU topology as originally provided in the instance spec.
     spec: CpuTopology,
 
     legacy: bool,
-    cpus: NonZeroU16,
-    cpuid_max_vcpus_sharing_l3: NonZeroU16,
+    apic_id_layout: ApicIdLayout,
     smbios_core_count: u16,
     smbios_thread_count: u16,
     smbios_hardware_thread: bool,
@@ -327,8 +326,11 @@ impl VmTopology {
         Ok(Self {
             spec: spec_topology,
             legacy,
-            cpus: cpus_nz,
-            cpuid_max_vcpus_sharing_l3: max_vcpus_sharing_l3,
+            apic_id_layout: ApicIdLayout::contiguous(
+                cpus_nz,
+                has_smt,
+                Some(max_vcpus_sharing_l3),
+            ),
             smbios_core_count,
             smbios_thread_count: cpus,
             smbios_hardware_thread,
@@ -388,16 +390,16 @@ impl VmTopology {
             }
         }
 
-        let layout = ApicIdLayout::contiguous(
-            self.cpus,
-            self.spec.has_smt,
-            Some(self.cpuid_max_vcpus_sharing_l3),
-        );
         let apic_id = u32::try_from(vcpuid).expect("vCPU IDs are non-negative");
         Specializer::new()
             .with_cpu_topo(leaves_to_set.into_iter())
             .clear_cpu_topo(leaves_to_clear.into_iter())
-            .execute(set, &layout, apic_id)
+            .execute(set, self.apic_id_layout(), apic_id)
+    }
+
+    /// The layout of the VM's vCPUs.
+    pub fn apic_id_layout(&self) -> &ApicIdLayout {
+        &self.apic_id_layout
     }
 
     /// The core count reported in the SMBIOS Type 4 (processor) table.

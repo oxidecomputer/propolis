@@ -157,8 +157,8 @@ pub fn build_instance(
 
     let mut builder = Builder::new(name, create_opts)
         .context("failed to create kernel vmm builder")?
-        .max_cpus(spec.board.cpus)
-        .context("failed to set max cpus")?
+        .apic_id_layout(spec.board.topology.apic_id_layout().clone())
+        .context("failed to set APIC ID layout")?
         .guest_hypervisor_interface(guest_hv_interface)
         .add_mem_region(0, lowmem, "lowmem")
         .context("failed to add low memory region")?
@@ -1348,7 +1348,7 @@ impl MachineInitializer<'_> {
         //
         // At some point we will likely alter the meaning of has_smt in specs so
         // that it can be taken as-is (see Propolis#1265 at the least)
-        let topo = self.spec.board.topology;
+        let topo = &self.spec.board.topology;
         let core_count = topo.smbios_core_count();
         let thread_count = topo.smbios_thread_count();
 
@@ -1518,10 +1518,11 @@ impl MachineInitializer<'_> {
             PCI_MMIO32_END as u64,
         )?;
 
-        let vcpu_ids = self.machine.vcpu_ids();
+        let apic_ids: Vec<u32> =
+            self.machine.apic_id_layout().apic_ids().collect();
         let config = &fwcfg::formats::AcpiConfig {
             acpi_variant,
-            vcpu_ids: &vcpu_ids,
+            vcpu_ids: &apic_ids,
             pci_window_32,
             pci_window_64: fwcfg::formats::PciWindow::empty(),
             dsdt_generators: &generators,
@@ -1614,7 +1615,7 @@ impl MachineInitializer<'_> {
     pub async fn initialize_cpus(&mut self) -> Result<(), MachineInitError> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
-        let topo = self.spec.board.topology;
+        let topo = &self.spec.board.topology;
         info!(self.log, "specializing CPUID for topology"; "topology" => ?topo);
 
         for vcpu in self.machine.vcpus() {

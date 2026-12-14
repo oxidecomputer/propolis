@@ -778,7 +778,7 @@ impl Instance {
 fn build_machine(
     log: &slog::Logger,
     name: &str,
-    vcpu_ids: &[u16],
+    apic_id_layout: ApicIdLayout,
     lowmem: usize,
     highmem: usize,
     use_reservoir: bool,
@@ -792,7 +792,7 @@ fn build_machine(
             ..Default::default()
         },
     )?
-    .vcpu_ids(vcpu_ids.iter().copied())?
+    .apic_id_layout(apic_id_layout)?
     .add_mem_region(0, lowmem, "lowmem")?
     .add_rom_region(0x1_0000_0000 - MAX_ROM_SIZE, MAX_ROM_SIZE, "bootrom")?
     .add_mmio_region(0xc000_0000, 0x2000_0000, "dev32")?
@@ -1161,24 +1161,6 @@ fn generate_acpi_tables(
     Ok(acpi_tables.build())
 }
 
-/// Wrapper to pretty-print vCPU IDs by collapsing consecutive IDs into ranges.
-struct VcpuIds<'a>(&'a [u16]);
-
-impl fmt::Display for VcpuIds<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let runs = self.0.chunk_by(|&a, &b| a.checked_add(1) == Some(b));
-        for (i, run) in runs.enumerate() {
-            let sep = if i == 0 { "" } else { "," };
-            match run {
-                [id] => write!(f, "{sep}{id}")?,
-                [start, .., end] => write!(f, "{sep}{start}-{end}")?,
-                [] => unreachable!("chunk_by never returns empty chunks"),
-            }
-        }
-        Ok(())
-    }
-}
-
 fn setup_instance(
     config: config::Config,
     from_restore: bool,
@@ -1223,13 +1205,22 @@ fn setup_instance(
         );
     }
 
+    // This rejects duplicate IDs and a missing BSP.
+    let apic_id_layout = ApicIdLayout::from_ids(
+        vcpu_ids.iter().map(|&id| u32::from(id)),
+        has_smt,
+        None,
+    )
+    .context("invalid vcpu_ids")?;
+
     // With SMT enabled, guests will see each core as having two threads
     // distinguished by the low bit of their APIC IDs. With `cpus / 2` cores
     // reported in SMBIOS and CPUID, ensure each sibling pair is present
     // to remain consistent.
     if has_smt {
-        if let Some(id) =
-            vcpu_ids.iter().find(|&&id| !vcpu_ids.contains(&(id ^ 1)))
+        if let Some(id) = apic_id_layout
+            .apic_ids()
+            .find(|&id| !apic_id_layout.contains(id ^ 1))
         {
             anyhow::bail!(
                 "SMT requires vCPU IDs come in sibling pairs (2n, 2n+1): \
@@ -1247,9 +1238,10 @@ fn setup_instance(
         );
     }
 
-    // A bit of a cheat here but we check that `vcpu_ids.len() == cpus`
-    // above and the builder will verify no duplicates.
-    let contiguous = vcpu_ids.iter().max() == Some(&(cpus - 1));
+    // A bit of a cheat here but we check that we have distinct entries when
+    // we create `apic_id_layout`.
+    let contiguous =
+        apic_id_layout.apic_ids().last() == Some(u32::from(cpus - 1));
     if sockets != 1 && !contiguous {
         anyhow::bail!(
             "non-contiguous vCPU IDs require `single_socket` topology"
@@ -1279,11 +1271,11 @@ fn setup_instance(
     }
 
     slog::info!(log, "Creating VM with {} vCPUs, {} lowmem, {} highmem",
-        cpus, lowmem, highmem; "vcpu_ids" => %VcpuIds(vcpu_ids));
+        cpus, lowmem, highmem; "apic_id_layout" => ?apic_id_layout);
     let machine = build_machine(
         log,
         vm_name,
-        vcpu_ids,
+        apic_id_layout,
         lowmem,
         highmem,
         use_reservoir,
@@ -1652,7 +1644,7 @@ fn setup_instance(
 
     let acpi_entries = generate_acpi_tables(
         config.main.acpi_variant,
-        &machine.vcpu_ids(),
+        &machine.apic_id_layout().apic_ids().collect::<Vec<_>>(),
         lowmem,
         &guard.inventory,
         &device_metadata,
@@ -1692,15 +1684,14 @@ fn setup_instance(
         .add_cpuid(&mut base_profile)
         .context("failed to add hypervisor cpuid leaves")?;
 
-    let layout = ApicIdLayout::from_ids(machine.vcpu_ids(), has_smt, None)
-        .context("invalid APIC ID layout")?;
+    let layout = machine.apic_id_layout();
     let specializer = propolis::cpuid::Specializer::new()
         .clear_cpu_topo(cpuid::TopoKind::iter())
         .with_cpu_topo(cpuid::TopoKind::supported());
     for vcpu in machine.vcpus() {
         let apic_id = u32::try_from(vcpu.id).context("negative vCPU ID")?;
         let vcpu_profile = specializer
-            .execute(base_profile.clone(), &layout, apic_id)
+            .execute(base_profile.clone(), layout, apic_id)
             .context("failed to specialize cpuid profile")?;
 
         vcpu.set_cpuid(vcpu_profile)?;

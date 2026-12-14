@@ -15,6 +15,8 @@ pub enum LayoutError {
     Empty,
     #[error("APIC ID layout must contain the BSP (vCPU 0)")]
     MissingBsp,
+    #[error("APIC ID {0} appears more than once")]
+    Duplicate(u32),
 }
 
 /// The APIC IDs of a VM's vCPUs and how guests should decompose them.
@@ -69,7 +71,13 @@ impl ApicIdLayout {
         smt: bool,
         max_vcpus_sharing_l3: Option<NonZeroU16>,
     ) -> Result<Self, LayoutError> {
-        let ids: BTreeSet<u32> = ids.into_iter().collect();
+        let mut set = BTreeSet::new();
+        for id in ids {
+            if !set.insert(id) {
+                return Err(LayoutError::Duplicate(id));
+            }
+        }
+        let ids = set;
         let max_id = *ids.last().ok_or(LayoutError::Empty)?;
         if !ids.contains(&0) {
             return Err(LayoutError::MissingBsp);
@@ -106,6 +114,11 @@ impl ApicIdLayout {
     ) -> Self {
         Self::from_ids(0..u32::from(count.get()), smt, max_vcpus_sharing_l3)
             .expect("contiguous IDs from 0 are a valid layout")
+    }
+
+    /// APIC ID layout for a single vCPU without SMT.
+    pub fn single_vcpu() -> Self {
+        Self::contiguous(NonZeroU16::MIN, false, None)
     }
 
     /// The APIC IDs of the VM's vCPUs, in ascending order.

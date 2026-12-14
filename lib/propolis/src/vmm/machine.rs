@@ -13,6 +13,7 @@ use crate::enlightenment::bhyve::BhyveGuestInterface;
 use crate::enlightenment::Enlightenment;
 use crate::mmio::MmioBus;
 use crate::pio::PioBus;
+use crate::topology::ApicIdLayout;
 use crate::vcpu::Vcpu;
 use crate::vmm::{create_vm, CreateOpts, PhysMap, VmmHdl};
 
@@ -31,6 +32,8 @@ pub struct Machine {
     pub hdl: Arc<VmmHdl>,
     // Private so the invariants documented on `vcpus()` can't be broken.
     vcpus: Vec<Arc<Vcpu>>,
+    // The vCPUs are created from this, one per APIC ID.
+    apic_id_layout: ApicIdLayout,
 
     pub map_physmem: PhysMap,
     pub bus_mmio: Arc<MmioBus>,
@@ -68,14 +71,11 @@ impl Machine {
         self.vcpus.len()
     }
 
-    /// vCPU IDs of the machine's vCPUs, in ascending order.
-    pub fn vcpu_ids(&self) -> Vec<u32> {
-        self.vcpus
-            .iter()
-            .map(|vcpu| {
-                u32::try_from(vcpu.id).expect("vCPU IDs are non-negative")
-            })
-            .collect()
+    /// The layout of the VM's vCPUs.
+    ///
+    /// bhyve uses a vCPU's ID as its APIC ID, so these are also the vCPU IDs.
+    pub fn apic_id_layout(&self) -> &ApicIdLayout {
+        &self.apic_id_layout
     }
 
     /// (Re)Initialize vCPUs per x86 spec
@@ -155,6 +155,7 @@ impl Machine {
         let bus_pio = Arc::new(PioBus::new());
         let guest_hv_interface = Arc::new(BhyveGuestInterface::new());
 
+        let apic_id_layout = ApicIdLayout::single_vcpu();
         let vcpus = vec![Vcpu::new(
             hdl.clone(),
             0,
@@ -169,6 +170,7 @@ impl Machine {
         Ok(Machine {
             hdl: hdl.clone(),
             vcpus,
+            apic_id_layout,
 
             map_physmem: map,
 
@@ -189,6 +191,9 @@ impl Machine {
 /// # Example
 ///
 /// ```no_run
+/// use std::num::NonZeroU16;
+///
+/// use propolis::topology::ApicIdLayout;
 /// use propolis::vmm::{Builder, CreateOpts};
 ///
 /// let opts = CreateOpts {
@@ -196,7 +201,11 @@ impl Machine {
 ///     ..Default::default()
 /// };
 /// let builder = Builder::new("my-machine", opts).unwrap()
-///     .max_cpus(4).unwrap()
+///     .apic_id_layout(ApicIdLayout::contiguous(
+///         NonZeroU16::new(4).unwrap(),
+///         true,
+///         None,
+///     )).unwrap()
 ///     .add_mem_region(0, 0xc000_0000, "lowmem").unwrap()
 ///     .add_mem_region(0x1_0000_0000, 0xc000_0000, "highmem").unwrap()
 ///     .add_rom_region(0xffe0_0000, 0x20_0000, "bootrom").unwrap()
@@ -206,7 +215,7 @@ impl Machine {
 pub struct Builder {
     inner_hdl: Option<Arc<VmmHdl>>,
     physmap: Option<PhysMap>,
-    vcpu_ids: Vec<u16>,
+    apic_id_layout: ApicIdLayout,
     guest_hv_interface: Option<Arc<dyn Enlightenment>>,
 }
 impl Builder {
@@ -225,7 +234,7 @@ impl Builder {
         let physmap = Some(PhysMap::new(MAX_PHYSMEM, hdl.clone()));
         Ok(Self {
             inner_hdl: Some(hdl),
-            vcpu_ids: vec![0],
+            apic_id_layout: ApicIdLayout::single_vcpu(),
             guest_hv_interface: None,
             physmap,
         })
@@ -268,54 +277,30 @@ impl Builder {
         )?;
         Ok(self)
     }
-    /// Sets the number of CPUs for the machine. The vCPUs are assigned
-    /// contiguous IDs starting from 0.
-    pub fn max_cpus(self, max: u16) -> Result<Self> {
-        self.vcpu_ids(0..max)
-    }
 
-    /// Sets the IDs of the vCPUs to create for the machine.
+    /// Sets the vCPUs to create for the machine: one for each APIC ID in
+    /// `layout`. (Without this, the machine has a single vCPU 0.)
     ///
     /// bhyve uses a vCPU's ID as its APIC ID and allows initializing them
     /// non-contiguously, so a VM may present a set of vCPUs whose APIC IDs
     /// span larger than the total count (e.g., `[0, 1, 128, 129]`).
     ///
-    /// The set must include ID 0 (the bootstrap processor) and may not contain
-    /// duplicates. Each ID must also be below the kernel VMM's per-VM limit.
-    pub fn vcpu_ids(
-        mut self,
-        ids: impl IntoIterator<Item = u16>,
-    ) -> Result<Self> {
+    /// Each APIC ID must be below the kernel VMM's per-VM limit (`vmm_maxcpu`)
+    /// which also determines the max number of vCPUs.
+    pub fn apic_id_layout(mut self, layout: ApicIdLayout) -> Result<Self> {
         let vmm_maxcpu = self.inner_hdl.as_ref().unwrap().max_vcpus()?;
-
-        let mut ids: Vec<u16> = ids.into_iter().collect();
-        ids.sort_unstable();
-        let orig_len = ids.len();
-        ids.dedup();
-
-        match ids[..] {
-            [] => Err(Error::new(
-                ErrorKind::InvalidInput,
-                "must provide at least 1 vCPU",
-            )),
-            [id, ..] if id != 0 => Err(Error::new(
-                ErrorKind::InvalidInput,
-                "vCPU IDs must include BSP (0)",
-            )),
-            [.., max] if max >= vmm_maxcpu => Err(Error::new(
+        let max_id = layout.apic_ids().last().expect("layout is not empty");
+        if max_id >= u32::from(vmm_maxcpu) {
+            return Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!(
                     "vCPU IDs must be below kernel VMM limit ({vmm_maxcpu})"
                 ),
-            )),
-            _ if ids.len() != orig_len => {
-                Err(Error::new(ErrorKind::InvalidInput, "duplicate vCPU ID"))
-            }
-            _ => {
-                self.vcpu_ids = ids;
-                Ok(self)
-            }
+            ));
         }
+
+        self.apic_id_layout = layout;
+        Ok(self)
     }
 
     /// Sets the guest-hypervisor interface to supply to this machine's vCPUs.
@@ -345,12 +330,13 @@ impl Builder {
 
         guest_hv_interface.attach(&acc_mem, hdl.clone());
         let vcpus = self
-            .vcpu_ids
-            .iter()
-            .map(|&id| {
+            .apic_id_layout
+            .apic_ids()
+            .map(|id| {
                 Vcpu::new(
                     hdl.clone(),
-                    i32::from(id),
+                    i32::try_from(id)
+                        .expect("vCPU IDs are below the VMM limit"),
                     bus_mmio.clone(),
                     bus_pio.clone(),
                     guest_hv_interface.clone(),
@@ -359,8 +345,9 @@ impl Builder {
             .collect();
 
         let machine = Machine {
-            hdl: hdl.clone(),
+            hdl,
             vcpus,
+            apic_id_layout: self.apic_id_layout.clone(),
 
             map_physmem: map,
 
