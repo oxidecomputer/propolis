@@ -306,44 +306,6 @@ pub(crate) struct Type4V3_0 {
 }
 raw_table_impl!(Type4V3_0, 4);
 
-impl From<Type4V2_7> for Type4V3_0 {
-    fn from(value: Type4V2_7) -> Self {
-        Self {
-            header: StructureHeader {
-                length: size_of::<Self>() as u8,
-                ..value.header
-            },
-            socket_designation: value.socket_designation,
-            proc_type: value.proc_type,
-            proc_family: value.proc_family,
-            proc_manufacturer: value.proc_manufacturer,
-            proc_id: value.proc_id,
-            proc_version: value.proc_version,
-            voltage: value.voltage,
-            external_clock: value.external_clock,
-            max_speed: value.max_speed,
-            current_speed: value.current_speed,
-            status: value.status,
-            proc_upgrade: value.proc_upgrade,
-            l1_cache_handle: value.l1_cache_handle,
-            l2_cache_handle: value.l2_cache_handle,
-            l3_cache_handle: value.l3_cache_handle,
-            serial_number: value.serial_number,
-            asset_tag: value.asset_tag,
-            part_number: value.part_number,
-            core_count: value.core_count,
-            core_enabled: value.core_enabled,
-            thread_count: value.thread_count,
-            proc_characteristics: value.proc_characteristics,
-            proc_family2: value.proc_family2,
-            // New values in v3.0.
-            core_count2: 0,
-            core_enabled2: 0,
-            thread_count2: 0,
-        }
-    }
-}
-
 /// Type 16 (Physical Memory Array) - Version 2.7
 #[derive(Copy, Clone)]
 #[repr(C, packed)]

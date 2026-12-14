@@ -464,11 +464,52 @@ impl Type4 {
             self.proc_family2 = 0;
         }
     }
-}
-impl Table for Type4 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+
+    fn render_v2_7(&self, handle: Handle) -> Vec<u8> {
+        // SMBIOS v2.7 can't represent more than 255 cores.
+        assert!(self.core_count <= 0xff);
+        assert!(self.core_enabled <= 0xff);
+        assert!(self.thread_count <= 0xff);
+
         let mut stab = StringTable::new();
-        let v2_7 = bits::Type4V2_7 {
+        let data = bits::Type4V2_7 {
+            socket_designation: stab.add(&self.socket_designation),
+            proc_type: self.proc_type as u8,
+            proc_family: self.proc_family,
+            proc_manufacturer: stab.add(&self.proc_manufacturer),
+            proc_id: self.proc_id,
+            proc_version: stab.add(&self.proc_version),
+            voltage: self.voltage,
+            external_clock: self.external_clock,
+            max_speed: self.max_speed,
+            current_speed: self.current_speed,
+            status: self.status as u8,
+            proc_upgrade: self.proc_upgrade,
+            l1_cache_handle: self.l1_cache_handle.into(),
+            l2_cache_handle: self.l2_cache_handle.into(),
+            l3_cache_handle: self.l3_cache_handle.into(),
+            serial_number: stab.add(&self.serial_number),
+            asset_tag: stab.add(&self.asset_tag),
+            part_number: stab.add(&self.part_number),
+            core_count: self.core_count as u8,
+            core_enabled: self.core_enabled as u8,
+            thread_count: self.thread_count as u8,
+            proc_characteristics: self.proc_characteristics.bits(),
+            proc_family2: self.proc_family2,
+            ..bits::Type4V2_7::new(handle.into())
+        };
+        render_table(data, None, Some(stab))
+    }
+
+    fn render_v3_0(&self, handle: Handle) -> Vec<u8> {
+        // 0xffff is a reserved value.
+        // See Table 26 in section 7.5.6 of DSP0134 for details.
+        assert_ne!(self.core_count, 0xffff);
+        assert_ne!(self.core_enabled, 0xffff);
+        assert_ne!(self.thread_count, 0xffff);
+
+        let mut stab = StringTable::new();
+        let data = bits::Type4V3_0 {
             socket_designation: stab.add(&self.socket_designation),
             proc_type: self.proc_type as u8,
             proc_family: self.proc_family,
@@ -492,25 +533,20 @@ impl Table for Type4 {
             thread_count: u8::try_from(self.thread_count).unwrap_or(0xff),
             proc_characteristics: self.proc_characteristics.bits(),
             proc_family2: self.proc_family2,
-            ..bits::Type4V2_7::new(handle.into())
+            // New values in v3.0.
+            core_count2: self.core_count,
+            core_enabled2: self.core_enabled,
+            thread_count2: self.thread_count,
+            ..bits::Type4V3_0::new(handle.into())
         };
+        render_table(data, None, Some(stab))
+    }
+}
+impl Table for Type4 {
+    fn render(&self, handle: Handle) -> Vec<u8> {
         match self.min_version() {
-            SmbiosVersion::V2_7 => render_table(v2_7, None, Some(stab)),
-            SmbiosVersion::V3_0 => {
-                // 0xffff is a reserved value.
-                // See Table 26 in section 7.5.6 of DSP0134 for details.
-                assert_ne!(self.core_count, 0xffff);
-                assert_ne!(self.core_enabled, 0xffff);
-                assert_ne!(self.thread_count, 0xffff);
-
-                let v3_0 = bits::Type4V3_0 {
-                    core_count2: self.core_count,
-                    core_enabled2: self.core_enabled,
-                    thread_count2: self.thread_count,
-                    ..v2_7.into()
-                };
-                render_table(v3_0, None, Some(stab))
-            }
+            SmbiosVersion::V2_7 => self.render_v2_7(handle),
+            SmbiosVersion::V3_0 => self.render_v3_0(handle),
         }
     }
     fn min_version(&self) -> SmbiosVersion {
