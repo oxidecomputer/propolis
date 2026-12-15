@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::fs::File;
 use std::io::{Error, ErrorKind, IsTerminal, Result};
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1167,59 +1168,45 @@ fn setup_instance(
     log: &slog::Logger,
 ) -> anyhow::Result<(Instance, Arc<UDSock>)> {
     let vm_name = &config.main.name;
-    let cpus = config.main.cpus;
+    let cpus =
+        NonZeroU16::new(config.main.cpus).context("`cpus` must be non-zero")?;
 
-    if cpus == 0 {
-        anyhow::bail!("`cpus` must be at least 1");
-    }
-
-    let vcpu_ids;
-    let vcpu_ids = match &config.main.vcpu_ids {
-        Some(ids) => {
-            if ids.len() != usize::from(cpus) {
-                anyhow::bail!(
-                    "vcpu_ids has {} entries but cpus is {cpus}",
-                    ids.len()
-                );
-            }
-            ids
-        }
-        None => {
-            vcpu_ids = (0..cpus).collect();
-            &vcpu_ids
-        }
-    };
-
-    let (sockets, has_smt) = match config.main.cpu_topology.as_str() {
-        "single_socket" => (1, true),
-        "legacy_single_thread_sockets" => (cpus, false),
+    let legacy = match config.main.cpu_topology.as_str() {
+        "single_socket" => false,
+        "legacy_single_thread_sockets" => true,
         other => anyhow::bail!(
             "cpu_topology must be omitted, \"single_socket\" \
              or \"legacy_single_thread_sockets\". got: {other}"
         ),
     };
 
-    // This rejects duplicate IDs and a missing BSP.
-    let apic_id_layout =
-        ApicIdLayout::from_ids(vcpu_ids.iter().copied(), has_smt)
-            .context("invalid vcpu_ids")?;
+    let mut apic_id_layout = match &config.main.vcpu_ids {
+        Some(ids) => {
+            if ids.len() != usize::from(cpus.get()) {
+                anyhow::bail!(
+                    "vcpu_ids has {} entries but cpus is {cpus}",
+                    ids.len()
+                );
+            }
+            ApicIdLayout::from_ids(ids.iter().copied(), !legacy)
+                .context("invalid vcpu_ids")?
+        }
+        None => ApicIdLayout::contiguous(cpus, !legacy),
+    };
 
-    if !cpus.is_multiple_of(sockets) {
-        anyhow::bail!(
-            "vCPUs do not evenly divide into sockets: {} % {} != 0",
-            cpus,
-            sockets
-        );
-    }
+    if legacy {
+        if !apic_id_layout.is_contiguous() {
+            anyhow::bail!(
+                "non-contiguous vCPU IDs require `single_socket` topology"
+            );
+        }
 
-    // A bit of a cheat here but we check that we have distinct entries when
-    // we create `apic_id_layout`.
-    let contiguous =
-        apic_id_layout.vcpu_ids().last() == Some(VcpuId::from(cpus - 1));
-    if sockets != 1 && !contiguous {
-        anyhow::bail!(
-            "non-contiguous vCPU IDs require `single_socket` topology"
-        );
+        // Match propolis-server's legacy topology: every vCPU a single-thread
+        // core, one L3 shared by all of them, and L1/L2 reported as shared by
+        // two threads.
+        apic_id_layout = apic_id_layout
+            .with_max_vcpus_sharing_l3(cpus)
+            .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap());
     }
 
     let memsize: usize = config.main.memory * MB;
@@ -1544,7 +1531,7 @@ fn setup_instance(
     fwcfg
         .insert_legacy(
             fwcfg::LegacyId::SmpCpuCount,
-            fwcfg::Entry::fixed_u32(u32::from(cpus)),
+            fwcfg::Entry::fixed_u32(u32::from(cpus.get())),
         )
         .unwrap();
 
@@ -1664,9 +1651,30 @@ fn setup_instance(
         .context("failed to add hypervisor cpuid leaves")?;
 
     let layout = machine.apic_id_layout();
-    let specializer = propolis::cpuid::Specializer::new()
-        .clear_cpu_topo(cpuid::TopoKind::iter())
-        .with_cpu_topo(cpuid::TopoKind::supported());
+    let specializer = if legacy {
+        // Mirror propolis-server's legacy topology leaf actions. Guests end
+        // up seeing vCPU-many single-thread sockets: leaf B and 8000_001E are
+        // cleared, and leaf 8000_0008 has its NC and ApicIdSize zeroed, as
+        // the server's profiles have them.
+        use cpuid::TopoKind;
+        propolis::cpuid::Specializer::new()
+            .clear_cpu_topo(
+                [
+                    TopoKind::StdB,
+                    TopoKind::Std1F,
+                    TopoKind::Ext8,
+                    TopoKind::Ext1E,
+                ]
+                .into_iter(),
+            )
+            .with_cpu_topo(
+                [TopoKind::Std1, TopoKind::Std4, TopoKind::Ext1D].into_iter(),
+            )
+    } else {
+        propolis::cpuid::Specializer::new()
+            .clear_cpu_topo(cpuid::TopoKind::iter())
+            .with_cpu_topo(cpuid::TopoKind::supported())
+    };
     for vcpu in machine.vcpus() {
         let vcpu_profile = specializer
             .execute(base_profile.clone(), layout, vcpu.id)

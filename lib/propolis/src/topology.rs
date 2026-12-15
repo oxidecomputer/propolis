@@ -163,6 +163,15 @@ impl ApicIdLayout {
         self.ids.contains(&id)
     }
 
+    /// Whether the APIC IDs are exactly `0..num_vcpus()`, with no gaps.
+    pub fn is_contiguous(&self) -> bool {
+        // The IDs are distinct and include 0, so they are contiguous exactly
+        // when the largest is one less than the count.
+        let last = self.ids.last().expect("layout has at least the BSP");
+        let count = u32::try_from(self.ids.len()).expect("count fits in u32");
+        last.apic_id() + 1 == count
+    }
+
     /// Whether the vCPUs are SMT siblings in pairs.
     pub fn has_smt(&self) -> bool {
         self.smt_shift > 0
