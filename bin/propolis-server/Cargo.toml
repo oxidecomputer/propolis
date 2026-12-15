@@ -43,6 +43,7 @@ oximeter-instruments.workspace = true
 oximeter-producer.workspace = true
 oximeter.workspace = true
 pbind.workspace = true
+reqwest = { workspace = true, features = ["rustls"] }
 ron.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["full"] }
@@ -74,7 +75,6 @@ schemars = { workspace = true, features = ["chrono", "uuid1"] }
 
 [dev-dependencies]
 hex.workspace = true
-reqwest = { workspace = true, features = ["rustls"] }
 ring.workspace = true
 slog = { workspace = true, features = [ "max_level_trace", "release_max_level_debug" ] }
 expectorate.workspace = true
