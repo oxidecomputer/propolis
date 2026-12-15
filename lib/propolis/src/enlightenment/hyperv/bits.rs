@@ -98,6 +98,24 @@ pub(super) const HYPERV_LEAF_4_VALUES: CpuidValues =
 pub(super) const HYPERV_LEAF_5_VALUES: CpuidValues =
     CpuidValues { eax: 0, ebx: 0, ecx: 0, edx: 0 };
 
+/// Hyper-V leaves 0x4000_008x are undocumented in the TLFS but referenced
+/// publicly in various open-source, Hyper-V aware guests like Linux and
+/// Microsoft's openvmm. Like 0x4000_0000, it contains hypervisor identifying
+/// information but moreso related to the user-mode portion of the
+/// virtualization stack rather than the core hypervisor.
+pub(super) const HYPERV_VIRT_STACK_VENDOR_LEAF: CpuidIdent =
+    CpuidIdent { leaf: 0x4000_0080, subleaf: None };
+
+/// Hyper-V leaves 0x4000_0080 carries the highest valid "virtualization stack"
+/// leaf (0x4000_008X) and "Microsoft VS" as the vendor in ebx/ecx/edx.
+pub(super) const HYPERV_VIRT_STACK_VENDOR_LEAF_VALUES: CpuidValues =
+    CpuidValues {
+        eax: HYPERV_VIRT_STACK_PROPERTIES_LEAF.leaf,
+        ebx: u32::from_le_bytes(*b"Micr"),
+        ecx: u32::from_le_bytes(*b"osof"),
+        edx: u32::from_le_bytes(*b"t VS"),
+    };
+
 /// Hyper-V leaf 0x4000_0081 is undocumented in the TLFS but referenced
 /// publicly in various open-source, Hyper-V-aware guests like Linux.
 /// Like 0x4000_0001, it returns an interface identifier ("VS#1") in eax
