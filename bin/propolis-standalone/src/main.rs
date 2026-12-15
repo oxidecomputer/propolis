@@ -975,12 +975,9 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         .and_then(|e| cpuid::parse_brand_string(e).ok())
         .unwrap_or("".to_string());
 
-    let num_cpus: u8 = params.num_cpus.try_into().map_err(|_| {
-        anyhow::anyhow!("SMBIOS tables cannot yet express >255 CPUs")
-    })?;
-
-    let thread_count = num_cpus;
-    let core_count = if params.has_smt { num_cpus / 2 } else { num_cpus };
+    let thread_count = params.num_cpus;
+    let core_count =
+        if params.has_smt { params.num_cpus / 2 } else { params.num_cpus };
 
     let mut smb_type4 = smbios::table::Type4 {
         proc_type: type4::ProcType::Central,

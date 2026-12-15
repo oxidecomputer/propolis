@@ -4,16 +4,19 @@
 
 use std::mem::size_of;
 
-const ANCHOR: [u8; 4] = [b'_', b'S', b'M', b'_'];
-const IANCHOR: [u8; 5] = [b'_', b'D', b'M', b'I', b'_'];
+const ANCHOR32: [u8; 4] = *b"_SM_";
+const ANCHOR64: [u8; 5] = *b"_SM3_";
+const IANCHOR: [u8; 5] = *b"_DMI_";
 
 /// Each SMBIOS table is expected to terminate with a double-NUL
 pub const TABLE_TERMINATOR: [u8; 2] = [0, 0];
 
-/// SMBIOS Structure Table Entry Point
+/// 32-bit SMBIOS Structure Table Entry Point
+///
+/// See Table 1 in section 5.2.1 of DSP0134 for details.
 #[derive(Copy, Clone)]
 #[repr(C, packed)]
-pub(crate) struct EntryPoint {
+pub(crate) struct EntryPoint32 {
     /// Anchor String (_SM_)
     pub anchor: [u8; 4],
     /// Entry Point Structure Checksum
@@ -43,14 +46,14 @@ pub(crate) struct EntryPoint {
     /// SMBIOS BCD Revision
     pub bcd_revision: u8,
 }
-impl EntryPoint {
+impl EntryPoint32 {
     pub(crate) fn new() -> Self {
         Self {
-            anchor: ANCHOR,
+            anchor: ANCHOR32,
             ep_checksum: 0,
-            ep_length: 0,
-            major_version: 0,
-            minor_version: 0,
+            ep_length: 0x1f,
+            major_version: 0x02,
+            minor_version: 0x07,
             max_struct_sz: 0,
             ep_revision: 0,
             formatted_area: [0, 0, 0, 0, 0],
@@ -59,22 +62,18 @@ impl EntryPoint {
             table_length: 0,
             table_address: 0,
             num_structs: 0,
-            bcd_revision: 0,
+            bcd_revision: 0x27,
         }
     }
     pub(crate) fn update_cksums(&mut self) {
-        self.ep_checksum = 0;
+        let intermed_anchor_offset =
+            std::mem::offset_of!(EntryPoint32, intermed_anchor);
         self.intermed_checksum = 0;
-        let isum = self.to_raw_bytes()[0x10..]
-            .iter()
-            .fold(0u8, |sum, item| sum.wrapping_add(*item));
-        self.intermed_checksum = (!isum).wrapping_add(1);
+        self.intermed_checksum =
+            checksum(&self.to_raw_bytes()[intermed_anchor_offset..]);
 
-        let sum = self
-            .to_raw_bytes()
-            .iter()
-            .fold(0u8, |sum, item| sum.wrapping_add(*item));
-        self.ep_checksum = (!sum).wrapping_add(1);
+        self.ep_checksum = 0;
+        self.ep_checksum = checksum(&self.to_raw_bytes());
     }
     pub(crate) fn to_raw_bytes(&self) -> &[u8] {
         unsafe {
@@ -84,6 +83,66 @@ impl EntryPoint {
             )
         }
     }
+}
+
+/// 64-bit SMBIOS Structure Table Entry Point
+///
+/// See Table 2 in section 5.2.2 of DSP0134 for details.
+#[derive(Copy, Clone)]
+#[repr(C, packed)]
+pub(crate) struct EntryPoint64 {
+    /// Anchor String (_SM3_)
+    pub anchor: [u8; 5],
+    /// Entry Point Structure Checksum
+    pub ep_checksum: u8,
+    /// Entry Point Length
+    pub ep_length: u8,
+    /// SMBIOS Major Version
+    pub major_version: u8,
+    /// SMBIOS Minor Version
+    pub minor_version: u8,
+    /// SMBIOS Docrev
+    pub docrev: u8,
+    /// Entry Point Revision
+    pub ep_revision: u8,
+    _reserved: u8,
+    /// Maximum table size
+    pub max_table_size: u32,
+    /// SMBIOS table physical starting address
+    pub table_address: u64,
+}
+impl EntryPoint64 {
+    pub(crate) fn new() -> Self {
+        Self {
+            anchor: ANCHOR64,
+            ep_checksum: 0,
+            ep_length: 0x18,
+            major_version: 0x03,
+            minor_version: 0x00,
+            docrev: 0x00,
+            ep_revision: 0x01,
+            _reserved: 0,
+            max_table_size: 0,
+            table_address: 0,
+        }
+    }
+    pub(crate) fn update_cksums(&mut self) {
+        self.ep_checksum = 0;
+        self.ep_checksum = checksum(&self.to_raw_bytes());
+    }
+    pub(crate) fn to_raw_bytes(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(
+                self as *const Self as *const u8,
+                size_of::<Self>(),
+            )
+        }
+    }
+}
+
+fn checksum(data: &[u8]) -> u8 {
+    let sum = data.iter().fold(0u8, |sum, item| sum.wrapping_add(*item));
+    (!sum).wrapping_add(1)
 }
 
 #[derive(Copy, Clone)]
@@ -188,7 +247,7 @@ raw_table_impl!(Type3, 3);
 /// Type 4 (Processor Information) - Version 2.7
 #[derive(Copy, Clone)]
 #[repr(C, packed)]
-pub(crate) struct Type4 {
+pub(crate) struct Type4V2_7 {
     pub header: StructureHeader,
     pub socket_designation: u8,
     pub proc_type: u8,
@@ -214,7 +273,41 @@ pub(crate) struct Type4 {
     pub proc_characteristics: u16,
     pub proc_family2: u16,
 }
-raw_table_impl!(Type4, 4);
+raw_table_impl!(Type4V2_7, 4);
+
+/// Type 4 (Processor Information) - Version 3.0
+#[derive(Copy, Clone)]
+#[repr(C, packed)]
+pub(crate) struct Type4V3_0 {
+    pub header: StructureHeader,
+    pub socket_designation: u8,
+    pub proc_type: u8,
+    pub proc_family: u8,
+    pub proc_manufacturer: u8,
+    pub proc_id: u64,
+    pub proc_version: u8,
+    pub voltage: u8,
+    pub external_clock: u16,
+    pub max_speed: u16,
+    pub current_speed: u16,
+    pub status: u8,
+    pub proc_upgrade: u8,
+    pub l1_cache_handle: u16,
+    pub l2_cache_handle: u16,
+    pub l3_cache_handle: u16,
+    pub serial_number: u8,
+    pub asset_tag: u8,
+    pub part_number: u8,
+    pub core_count: u8,
+    pub core_enabled: u8,
+    pub thread_count: u8,
+    pub proc_characteristics: u16,
+    pub proc_family2: u16,
+    pub core_count2: u16,
+    pub core_enabled2: u16,
+    pub thread_count2: u16,
+}
+raw_table_impl!(Type4V3_0, 4);
 
 /// Type 16 (Physical Memory Array) - Version 2.7
 #[derive(Copy, Clone)]
@@ -311,11 +404,15 @@ pub(crate) unsafe trait RawTable: Sized {
 #[cfg(test)]
 mod test {
     use super::*;
-    use std::mem::size_of;
+    use std::mem::{offset_of, size_of};
 
     #[test]
-    fn entry_point() {
-        assert_eq!(size_of::<EntryPoint>(), 0x1f);
+    fn entry_point_32() {
+        assert_eq!(size_of::<EntryPoint32>(), 0x1f);
+    }
+    #[test]
+    fn entry_point_64() {
+        assert_eq!(size_of::<EntryPoint64>(), 0x18);
     }
     #[test]
     fn struct_header() {
@@ -327,55 +424,79 @@ mod test {
         assert_eq!(size_of::<Type0>(), 0x18);
         let data = Type0::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 0, "type byte incorrect")
+        assert_header::<Type0>(data_raw, 0);
     }
     #[test]
     fn system_information() {
         assert_eq!(size_of::<Type1>(), 0x1b);
         let data = Type1::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 1, "type byte incorrect")
+        assert_header::<Type1>(data_raw, 1);
     }
     #[test]
     fn baseboard_information() {
         assert_eq!(size_of::<Type2>(), 0xf);
         let data = Type2::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 2, "type byte incorrect")
+        assert_header::<Type2>(data_raw, 2);
     }
     #[test]
     fn system_enclosure() {
         assert_eq!(size_of::<Type3>(), 0x15);
-        let data = Type2::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 2, "type byte incorrect")
-    }
-    #[test]
-    fn processor_information() {
-        assert_eq!(size_of::<Type4>(), 0x2a);
         let data = Type3::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 3, "type byte incorrect")
+        assert_header::<Type3>(data_raw, 3);
+    }
+    #[test]
+    fn processor_information_v2_7() {
+        assert_eq!(size_of::<Type4V2_7>(), 0x2a);
+        let data = Type4V2_7::new(0xfffe);
+        let data_raw = data.to_raw_bytes();
+        assert_header::<Type4V2_7>(data_raw, 4);
+    }
+
+    #[test]
+    fn processor_information_v3_0() {
+        assert_eq!(size_of::<Type4V3_0>(), 0x30);
+        let data = Type4V3_0::new(0xfffe);
+        let data_raw = data.to_raw_bytes();
+        assert_header::<Type4V3_0>(data_raw, 4);
     }
     #[test]
     fn physical_memory_array() {
         assert_eq!(size_of::<Type16>(), 0x17);
         let data = Type16::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 16, "type byte incorrect")
+        assert_header::<Type16>(data_raw, 16);
     }
     #[test]
     fn memory_device() {
         assert_eq!(size_of::<Type17>(), 0x28);
         let data = Type17::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 17, "type byte incorrect")
+        assert_header::<Type17>(data_raw, 17);
     }
     #[test]
     fn system_boot_information() {
         assert_eq!(size_of::<Type32>(), 0xa);
         let data = Type32::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 32, "type byte incorrect")
+        assert_header::<Type32>(data_raw, 32);
+    }
+
+    #[track_caller]
+    fn assert_header<T>(data: &[u8], stype: u8) {
+        let length = size_of::<T>();
+        assert_eq!(
+            data[offset_of!(StructureHeader, stype)],
+            stype,
+            "type byte incorrect"
+        );
+        assert_eq!(
+            data[offset_of!(StructureHeader, length)],
+            length as u8,
+            "length byte incorrect"
+        );
+        assert!(data.len() >= length, "data length incorrect");
     }
 }

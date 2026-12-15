@@ -4,21 +4,27 @@
 
 //! SMBIOS tables.
 //!
-//! The values of the types in this module are defined by [DSP0136], the _SMBIOS Reference
+//! The values of the types in this module are defined by [DSP0134], the _SMBIOS Reference
 //! Specification_. Refer to that document for details.
 //!
-//! [DSP0136]:
+//! [DSP0134]:
 //!     https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.7.0.pdf
 
 use crate::common::*;
 use crate::firmware::smbios::bits::{self, RawTable};
-use crate::firmware::smbios::{Handle, SmbString};
+use crate::firmware::smbios::{Handle, SmbString, SmbiosVersion};
 use serde::de::{self, Deserialize};
 use serde::ser::{self, Serialize};
 use strum::{FromRepr, VariantArray};
 
 pub trait Table {
     fn render(&self, handle: Handle) -> Vec<u8>;
+
+    /// The minimum SMBIOS version needed by the table. The final SMBIOS entry
+    /// point version used is the highest any of the tables require.
+    fn min_version(&self) -> SmbiosVersion {
+        SmbiosVersion::V2_7
+    }
 }
 
 #[derive(Default)]
@@ -206,10 +212,7 @@ pub mod type0 {
     bitflags! {
         /// BIOS Characteristics flags.
         ///
-        /// See Table 7 in section 7.1.1 of [the SMBIOS Reference
-        /// Specification][DSP0136] for details.
-        ///
-        /// [DSP0136]: https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.7.0.pdf
+        /// See Table 7 in section 7.1.1 of DSP0134 for details.
         #[repr(transparent)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct BiosCharacteristics: u32 {
@@ -288,10 +291,7 @@ pub mod type0 {
     bitflags! {
         /// BIOS Characteristics Extension flags.
         ///
-        /// See Tables 8 and 9 in section 7.1.1 of [the SMBIOS Reference
-        /// Specification][DSP0136] for details.
-        ///
-        /// [DSP0136]: https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.7.0.pdf
+        /// See Tables 8 and 9 in section 7.1.2 of DSP0134 for details.
         #[repr(transparent)]
         #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct BiosExtCharacteristics: u16 {
@@ -386,7 +386,7 @@ pub mod type1 {
 
     /// Wake-up type.
     ///
-    /// See Table 12 in section 7.2.2 of DSP0136 for details.
+    /// See Table 12 in section 7.2.2 of DSP0134 for details.
     #[derive(
         Debug, Default, Copy, Clone, PartialEq, Eq, FromRepr, VariantArray,
     )]
@@ -448,9 +448,9 @@ pub struct Type4 {
     pub serial_number: SmbString,
     pub asset_tag: SmbString,
     pub part_number: SmbString,
-    pub core_count: u8,
-    pub core_enabled: u8,
-    pub thread_count: u8,
+    pub core_count: u16,
+    pub core_enabled: u16,
+    pub thread_count: u16,
     pub proc_characteristics: type4::Characteristics,
     pub proc_family2: u16,
 }
@@ -464,11 +464,15 @@ impl Type4 {
             self.proc_family2 = 0;
         }
     }
-}
-impl Table for Type4 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+
+    fn render_v2_7(&self, handle: Handle) -> Vec<u8> {
+        // SMBIOS v2.7 can't represent more than 255 cores.
+        assert!(self.core_count <= 0xff);
+        assert!(self.core_enabled <= 0xff);
+        assert!(self.thread_count <= 0xff);
+
         let mut stab = StringTable::new();
-        let data = bits::Type4 {
+        let data = bits::Type4V2_7 {
             socket_designation: stab.add(&self.socket_designation),
             proc_type: self.proc_type as u8,
             proc_family: self.proc_family,
@@ -487,14 +491,73 @@ impl Table for Type4 {
             serial_number: stab.add(&self.serial_number),
             asset_tag: stab.add(&self.asset_tag),
             part_number: stab.add(&self.part_number),
-            core_count: self.core_count,
-            core_enabled: self.core_enabled,
-            thread_count: self.thread_count,
+            core_count: self.core_count as u8,
+            core_enabled: self.core_enabled as u8,
+            thread_count: self.thread_count as u8,
             proc_characteristics: self.proc_characteristics.bits(),
             proc_family2: self.proc_family2,
-            ..bits::Type4::new(handle.into())
+            ..bits::Type4V2_7::new(handle.into())
         };
         render_table(data, None, Some(stab))
+    }
+
+    fn render_v3_0(&self, handle: Handle) -> Vec<u8> {
+        // 0xffff is a reserved value.
+        // See Table 26 in section 7.5.6 of DSP0134 for details.
+        assert_ne!(self.core_count, 0xffff);
+        assert_ne!(self.core_enabled, 0xffff);
+        assert_ne!(self.thread_count, 0xffff);
+
+        let mut stab = StringTable::new();
+        let data = bits::Type4V3_0 {
+            socket_designation: stab.add(&self.socket_designation),
+            proc_type: self.proc_type as u8,
+            proc_family: self.proc_family,
+            proc_manufacturer: stab.add(&self.proc_manufacturer),
+            proc_id: self.proc_id,
+            proc_version: stab.add(&self.proc_version),
+            voltage: self.voltage,
+            external_clock: self.external_clock,
+            max_speed: self.max_speed,
+            current_speed: self.current_speed,
+            status: self.status as u8,
+            proc_upgrade: self.proc_upgrade,
+            l1_cache_handle: self.l1_cache_handle.into(),
+            l2_cache_handle: self.l2_cache_handle.into(),
+            l3_cache_handle: self.l3_cache_handle.into(),
+            serial_number: stab.add(&self.serial_number),
+            asset_tag: stab.add(&self.asset_tag),
+            part_number: stab.add(&self.part_number),
+            core_count: u8::try_from(self.core_count).unwrap_or(0xff),
+            core_enabled: u8::try_from(self.core_enabled).unwrap_or(0xff),
+            thread_count: u8::try_from(self.thread_count).unwrap_or(0xff),
+            proc_characteristics: self.proc_characteristics.bits(),
+            proc_family2: self.proc_family2,
+            // New values in v3.0.
+            core_count2: self.core_count,
+            core_enabled2: self.core_enabled,
+            thread_count2: self.thread_count,
+            ..bits::Type4V3_0::new(handle.into())
+        };
+        render_table(data, None, Some(stab))
+    }
+}
+impl Table for Type4 {
+    fn render(&self, handle: Handle) -> Vec<u8> {
+        match self.min_version() {
+            SmbiosVersion::V2_7 => self.render_v2_7(handle),
+            SmbiosVersion::V3_0 => self.render_v3_0(handle),
+        }
+    }
+    fn min_version(&self) -> SmbiosVersion {
+        if self.core_count > 0xff
+            || self.core_enabled > 0xff
+            || self.thread_count > 0xff
+        {
+            SmbiosVersion::V3_0
+        } else {
+            SmbiosVersion::V2_7
+        }
     }
 }
 
@@ -503,7 +566,7 @@ pub mod type4 {
 
     /// Processor type.
     ///
-    /// See Table 21 in section 7.5 of DSP0136 for details.
+    /// See Table 21 in section 7.5 of DSP0134 for details.
     #[derive(
         Debug, Default, Copy, Clone, PartialEq, Eq, FromRepr, VariantArray,
     )]
@@ -526,7 +589,7 @@ pub mod type4 {
 
     /// Processor status.
     ///
-    /// See Table 21 in section 7.5 of DSP0136 for details.
+    /// See Table 21 in section 7.5 of DSP0134 for details.
     #[derive(
         Debug, Default, Copy, Clone, PartialEq, Eq, FromRepr, VariantArray,
     )]
@@ -571,11 +634,7 @@ pub mod type4 {
     bitflags! {
         /// Processor characteristics.
         ///
-        /// See Table 27 in section 7.5.9 of [the SMBIOS Reference
-        /// Specification][DSP0136] for details.
-        ///
-        /// [DSP0136]:
-        ///     https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.7.0.pdf
+        /// See Table 27 in section 7.5.9 of DSP0134 for details.
         #[repr(transparent)]
         #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct Characteristics: u16 {
@@ -609,6 +668,8 @@ pub mod type4 {
     #[cfg(test)]
     mod test {
         use super::*;
+        use crate::firmware::smbios::test::read_u16;
+        use std::mem::offset_of;
 
         enum_serde_roundtrip_tests! {
             fn proc_status_serde_roundtrip(ProcStatus) {}
@@ -618,6 +679,74 @@ pub mod type4 {
         enum_deserialize_tests! {
             fn proc_status_deserialize(ProcStatus, u8) { [0x9, 0xff, 0x7890] }
             fn proc_type_deserialize(ProcType, u8) { [0x9, 0xff, 0x7890] }
+        }
+
+        #[test]
+        fn cpu_count_v2_7() {
+            // See Table 21 in section 7.5 of DSP0134 for details.
+            const TYPE4_V2_7_TABLE_LENGTH: u8 = 0x2a;
+
+            let table = Type4 {
+                core_count: 4,
+                core_enabled: 2,
+                thread_count: 8,
+                ..Type4::default()
+            };
+            let data = table.render(0x0300.into());
+            assert_eq!(table.min_version(), SmbiosVersion::V2_7);
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, header.length)],
+                TYPE4_V2_7_TABLE_LENGTH
+            );
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, core_count)] as u16,
+                table.core_count
+            );
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, core_enabled)] as u16,
+                table.core_enabled
+            );
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, thread_count)] as u16,
+                table.thread_count
+            );
+        }
+
+        #[test]
+        fn cpu_count_v3_0() {
+            // See Table 21 in section 7.5 of DSP0134 for details.
+            const TYPE4_V3_0_TABLE_LENGTH: u8 = 0x30;
+
+            let table = Type4 {
+                core_count: 300,
+                core_enabled: 256,
+                thread_count: 512,
+                ..Type4::default()
+            };
+            let data = table.render(0x0300.into());
+            assert_eq!(table.min_version(), SmbiosVersion::V3_0);
+            assert_eq!(
+                data[offset_of!(bits::Type4V3_0, header.length)],
+                TYPE4_V3_0_TABLE_LENGTH
+            );
+
+            // u8 CPU values saturate.
+            assert_eq!(data[offset_of!(bits::Type4V3_0, core_count)], 0xff,);
+            assert_eq!(data[offset_of!(bits::Type4V3_0, core_enabled)], 0xff,);
+            assert_eq!(data[offset_of!(bits::Type4V3_0, thread_count)], 0xff,);
+            // u16 CPU values same as input.
+            assert_eq!(
+                read_u16(&data, offset_of!(bits::Type4V3_0, core_count2)),
+                table.core_count
+            );
+            assert_eq!(
+                read_u16(&data, offset_of!(bits::Type4V3_0, core_enabled2)),
+                table.core_enabled
+            );
+            assert_eq!(
+                read_u16(&data, offset_of!(bits::Type4V3_0, thread_count2)),
+                table.thread_count
+            );
         }
     }
 }
@@ -664,7 +793,7 @@ pub mod type16 {
     use super::*;
     /// Memory array location.
     ///
-    /// See Table 72 in section 7.17.1 of DSP0136 for details.
+    /// See Table 72 in section 7.17.1 of DSP0134 for details.
     #[derive(
         Debug, Default, Copy, Clone, PartialEq, Eq, FromRepr, VariantArray,
     )]
@@ -704,7 +833,7 @@ pub mod type16 {
     }
     /// Memory array use field.
     ///
-    /// See Table 73 in section 7.17.2 of DSP0136 for details.
+    /// See Table 73 in section 7.17.2 of DSP0134 for details.
     #[derive(
         Debug, Default, Copy, Clone, PartialEq, Eq, FromRepr, VariantArray,
     )]
@@ -729,7 +858,7 @@ pub mod type16 {
 
     /// Memory array error correction field.
     ///
-    /// See Table 74 in section 7.17.3 of DSP0136 for details.
+    /// See Table 74 in section 7.17.3 of DSP0134 for details.
     #[derive(
         Debug, Default, Copy, Clone, PartialEq, Eq, FromRepr, VariantArray,
     )]
