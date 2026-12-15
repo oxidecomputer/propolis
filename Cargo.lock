@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "acpi_tables"
-version = "0.2.1"
-source = "git+https://github.com/oxidecomputer/acpi_tables.git?tag=v0.2.1-oxide.1#f20592bc0f2bfe9b71493de67e6b917fcea50c2e"
+version = "0.2.1-oxide.3"
+source = "git+https://github.com/oxidecomputer/acpi_tables.git?tag=v0.2.1-oxide.3#e2027b99c2f7cf945b7421449f8bede70027fad7"
 dependencies = [
  "zerocopy 0.8.27",
 ]
