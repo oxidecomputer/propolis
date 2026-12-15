@@ -164,6 +164,10 @@ pub(crate) enum TopologyError {
     MultipleSockets,
     #[error("SMT requires even number of vCPUs")]
     InvalidThreadCount,
+    #[error("max_vcpus_sharing_l3 must be a power of two")]
+    NonPowerOfTwoL3Sharing,
+    #[error("SMT sibling threads must share an L3 cache")]
+    L3SmallerThanCore,
 }
 
 /// An instance specification that describes a VM's configuration and
@@ -317,6 +321,21 @@ impl VmTopology {
             if has_smt && !cpus.is_multiple_of(2) {
                 return Err(TopologyError::InvalidThreadCount);
             }
+
+            // An L3 domain is a power-of-two range of APIC IDs, so a cap that
+            // isn't one would be rounded up and guests would see the rounded
+            // count, not the requested one. Only allow that when the cap
+            // covers the whole socket, where it's merely an upper bound.
+            // Likewise, a cap smaller than a core would be raised to a core.
+            let l3 = max_vcpus_sharing_l3.get();
+            let vcpus_per_socket = cpus / sockets;
+            if l3 < vcpus_per_socket && !l3.is_power_of_two() {
+                return Err(TopologyError::NonPowerOfTwoL3Sharing);
+            }
+            if has_smt && l3 < 2 {
+                return Err(TopologyError::L3SmallerThanCore);
+            }
+
             ApicIdLayout::contiguous(cpus_nz, has_smt)
                 .with_max_vcpus_sharing_l3(max_vcpus_sharing_l3)
         };
@@ -688,5 +707,41 @@ mod test {
             smbios_from_spec(8, mismatched),
             Err(TopologyError::MultipleSockets)
         );
+    }
+
+    #[test]
+    fn l3_sharing_rules() {
+        let topo = |has_smt, max_vcpus_sharing_l3| CpuTopology {
+            has_smt,
+            ..CpuTopology::single_socket_smt(max_vcpus_sharing_l3)
+        };
+        let threads_per_l3 = |cpus, topo| {
+            VmTopology::new(cpus, topo)
+                .map(|vm_topo| vm_topo.apic_id_layout().threads_per_l3())
+        };
+
+        assert_eq!(threads_per_l3(12, topo(true, 4)), Ok(4));
+        assert_eq!(threads_per_l3(12, topo(true, 8)), Ok(8));
+
+        // A cap >= socket size is only an upper bound: the whole socket shares
+        // one L3, whether or not the cap is a power of two.
+        assert_eq!(threads_per_l3(12, topo(true, 12)), Ok(12));
+        assert_eq!(threads_per_l3(12, topo(true, 16)), Ok(12));
+
+        assert_eq!(
+            threads_per_l3(12, topo(true, 6)),
+            Err(TopologyError::NonPowerOfTwoL3Sharing)
+        );
+        assert_eq!(
+            threads_per_l3(12, topo(false, 6)),
+            Err(TopologyError::NonPowerOfTwoL3Sharing)
+        );
+
+        assert_eq!(threads_per_l3(4, topo(false, 1)), Ok(1));
+        assert_eq!(
+            threads_per_l3(4, topo(true, 1)),
+            Err(TopologyError::L3SmallerThanCore)
+        );
+        assert_eq!(threads_per_l3(4, topo(true, 2)), Ok(2));
     }
 }
