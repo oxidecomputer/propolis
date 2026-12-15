@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use cpuid_utils::{CpuidIdent, CpuidSet, CpuidValues, CpuidVendor};
+use propolis::common::VcpuId;
 use propolis_api_types::instance_spec::components::board::CpuTopology;
 
 use super::VmTopology;
@@ -246,7 +247,7 @@ fn write_case(
     let before = profile.cpuid();
     for vcpu in sample_vcpus(cpus) {
         writeln!(out, "vcpu {vcpu}:").unwrap();
-        match vm_topo.specialize_cpuid(i32::from(vcpu), before.clone()) {
+        match vm_topo.specialize_cpuid(VcpuId::from(vcpu), before.clone()) {
             Ok(after) => write_diff(out, &before, &after),
             Err(e) => writeln!(out, "  specialization failed: {e}").unwrap(),
         }

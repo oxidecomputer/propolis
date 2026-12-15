@@ -156,13 +156,18 @@ impl Machine {
         let guest_hv_interface = Arc::new(BhyveGuestInterface::new());
 
         let apic_id_layout = ApicIdLayout::single_vcpu();
-        let vcpus = vec![Vcpu::new(
-            hdl.clone(),
-            0,
-            bus_mmio.clone(),
-            bus_pio.clone(),
-            guest_hv_interface.clone(),
-        )];
+        let vcpus = apic_id_layout
+            .vcpu_ids()
+            .map(|id| {
+                Vcpu::new(
+                    hdl.clone(),
+                    id,
+                    bus_mmio.clone(),
+                    bus_pio.clone(),
+                    guest_hv_interface.clone(),
+                )
+            })
+            .collect();
 
         let acc_mem = map.finalize();
         let acc_msi = MsiAccessor::new(hdl.clone());
@@ -289,8 +294,8 @@ impl Builder {
     /// which also determines the max number of vCPUs.
     pub fn apic_id_layout(mut self, layout: ApicIdLayout) -> Result<Self> {
         let vmm_maxcpu = self.inner_hdl.as_ref().unwrap().max_vcpus()?;
-        let max_id = layout.apic_ids().last().expect("layout is not empty");
-        if max_id >= u32::from(vmm_maxcpu) {
+        let max_id = layout.vcpu_ids().last().expect("layout is not empty");
+        if u32::from(max_id) >= u32::from(vmm_maxcpu) {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!(
@@ -331,12 +336,11 @@ impl Builder {
         guest_hv_interface.attach(&acc_mem, hdl.clone());
         let vcpus = self
             .apic_id_layout
-            .apic_ids()
+            .vcpu_ids()
             .map(|id| {
                 Vcpu::new(
                     hdl.clone(),
-                    i32::try_from(id)
-                        .expect("vCPU IDs are below the VMM limit"),
+                    id,
                     bus_mmio.clone(),
                     bus_pio.clone(),
                     guest_hv_interface.clone(),

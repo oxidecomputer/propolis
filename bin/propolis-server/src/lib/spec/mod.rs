@@ -62,6 +62,7 @@ use thiserror::Error;
 #[cfg(feature = "failure-injection")]
 use propolis_api_types::instance_spec::components::devices::MigrationFailureInjector;
 
+use propolis::common::VcpuId;
 use propolis::cpuid::{SpecializeError, Specializer, TopoKind};
 use propolis::firmware::acpi::AcpiVariant;
 use propolis::topology::ApicIdLayout;
@@ -350,11 +351,11 @@ impl VmTopology {
         self.legacy
     }
 
-    /// Specializes the CPUID leaves in `set` for vCPU `vcpuid` according to
+    /// Specializes the CPUID leaves in `set` for vCPU `vcpu` according to
     /// this topology.
     pub fn specialize_cpuid(
         &self,
-        vcpuid: i32,
+        vcpu: VcpuId,
         set: CpuidSet,
     ) -> Result<CpuidSet, SpecializeError> {
         // This is trying to find a local minima of annoying.. taking a
@@ -390,11 +391,10 @@ impl VmTopology {
             }
         }
 
-        let apic_id = u32::try_from(vcpuid).expect("vCPU IDs are non-negative");
         Specializer::new()
             .with_cpu_topo(leaves_to_set.into_iter())
             .clear_cpu_topo(leaves_to_clear.into_iter())
-            .execute(set, self.apic_id_layout(), apic_id)
+            .execute(set, self.apic_id_layout(), vcpu)
     }
 
     /// The layout of the VM's vCPUs.

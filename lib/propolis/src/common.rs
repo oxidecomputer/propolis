@@ -12,49 +12,63 @@ use std::sync::Arc;
 
 use crate::vmm::SubMapping;
 
-/// A vCPU number.
-#[derive(Clone, Copy, Debug)]
-pub struct VcpuId(u32);
+/// A vCPU's ID.
+///
+/// bhyve uses a vCPU's ID as its APIC ID, so this is also the vCPU's (x2)APIC
+/// ID. The kernel VMM's interfaces take vCPU IDs as (non-negative) `c_int`s,
+/// and report the limit on them (`maxcpus`) as a `u16`, so IDs are `u16`s here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VcpuId(u16);
 
-impl From<u32> for VcpuId {
-    fn from(value: u32) -> Self {
+impl VcpuId {
+    /// The bootstrap processor.
+    pub const BSP: Self = Self(0);
+
+    /// The vCPU's APIC ID.
+    pub fn apic_id(self) -> u32 {
+        u32::from(self.0)
+    }
+
+    /// Converts a vCPU ID as the kernel VMM reports it.
+    ///
+    /// Returns `None` for values that can't be vCPU IDs, such as the -1 bhyve
+    /// uses to mean "all vCPUs" / "no particular vCPU".
+    pub fn from_raw(raw: i32) -> Option<Self> {
+        u16::try_from(raw).ok().map(Self)
+    }
+
+    /// The vCPU ID as the kernel VMM's interfaces take it.
+    pub fn to_raw(self) -> i32 {
+        i32::from(self.0)
+    }
+}
+
+impl From<u16> for VcpuId {
+    fn from(value: u16) -> Self {
         Self(value)
     }
 }
 
-impl From<i32> for VcpuId {
-    /// Converts a signed 32-bit value into a CPU identifier.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `value` cannot be converted into a `u32`. This should
-    /// generally not be possible because bhyve uses non-negative (though
-    /// signed) CPU identifiers.
-    fn from(value: i32) -> Self {
-        Self(
-            u32::try_from(value)
-                .expect("vCPU number {value} should fit in a u32"),
-        )
+impl From<VcpuId> for u32 {
+    fn from(value: VcpuId) -> Self {
+        u32::from(value.0)
     }
 }
 
-impl Into<u32> for VcpuId {
-    fn into(self) -> u32 {
-        self.0
+impl std::fmt::Display for VcpuId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 
-impl Into<i32> for VcpuId {
-    /// Converts a CPU identifier into a signed 32-bit value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the inner value cannot be converted to an `i32`. This should
-    /// generally not be possible because Propolis limits the maximum number of
-    /// CPUs a VM can have to a number well below `i32::MAX`.
-    fn into(self) -> i32 {
-        i32::try_from(self.0)
-            .expect("vCPU number {self.0} should fit in an i32")
+impl slog::Value for VcpuId {
+    fn serialize(
+        &self,
+        _record: &slog::Record,
+        key: slog::Key,
+        serializer: &mut dyn slog::Serializer,
+    ) -> slog::Result {
+        serializer.emit_u16(key, self.0)
     }
 }
 

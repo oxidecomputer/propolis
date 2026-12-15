@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use propolis::common::VcpuId;
 use propolis_api_types::instance_spec::{
     components::{
         board::Board as InstanceSpecBoard,
@@ -127,7 +128,7 @@ impl SpecBuilder {
         // Now that we have which CPUID leaves are available, we can do a
         // dry run specialization pass for vCPU 0. This lets us catch any
         // specializations early instead of later at VM initialization.
-        let _ = topology.specialize_cpuid(0, cpuid.clone())?;
+        let _ = topology.specialize_cpuid(VcpuId::BSP, cpuid.clone())?;
 
         Ok(Self::new(
             Board {

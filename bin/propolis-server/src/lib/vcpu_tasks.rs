@@ -200,7 +200,7 @@ impl VcpuTasks {
                                     "state" => %Diagnostics::capture(vcpu)
                                 );
 
-                                if vcpuid == -1 || vcpuid == vcpu.id {
+                                if vcpuid.is_none_or(|id| id == vcpu.id) {
                                     event_handler
                                         .suspend_triple_fault_event(vcpu.id, when);
                                 }

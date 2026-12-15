@@ -29,7 +29,9 @@ use propolis::attestation::server::AttestationServerConfig;
 use propolis::attestation::server::AttestationSock;
 use propolis::block;
 use propolis::chardev::{self, BlockingSource, Source};
-use propolis::common::{DeviceMetadataMap, Lifecycle, GB, MB, PAGE_SIZE};
+use propolis::common::{
+    DeviceMetadataMap, Lifecycle, VcpuId, GB, MB, PAGE_SIZE,
+};
 use propolis::enlightenment::Enlightenment;
 use propolis::firmware::{acpi, smbios};
 use propolis::hw::bhyve::BhyveHpet;
@@ -112,7 +114,10 @@ pub enum MachineInitError {
     FwcfgInsertFailed(&'static str, #[source] fwcfg::InsertError),
 
     #[error("failed to specialize CPUID for vcpu {0}")]
-    CpuidSpecializationFailed(i32, #[source] propolis::cpuid::SpecializeError),
+    CpuidSpecializationFailed(
+        VcpuId,
+        #[source] propolis::cpuid::SpecializeError,
+    ),
 
     #[error("failed to start attestation server")]
     AttestationServer(#[source] std::io::Error),
@@ -1518,8 +1523,12 @@ impl MachineInitializer<'_> {
             PCI_MMIO32_END as u64,
         )?;
 
-        let apic_ids: Vec<u32> =
-            self.machine.apic_id_layout().apic_ids().collect();
+        let apic_ids: Vec<u32> = self
+            .machine
+            .apic_id_layout()
+            .vcpu_ids()
+            .map(VcpuId::apic_id)
+            .collect();
         let config = &fwcfg::formats::AcpiConfig {
             acpi_variant,
             vcpu_ids: &apic_ids,

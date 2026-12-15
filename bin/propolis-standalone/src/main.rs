@@ -23,7 +23,7 @@ use strum::IntoEnumIterator;
 use tokio::runtime;
 
 use propolis::chardev::{BlockingSource, Sink, Source, UDSock};
-use propolis::common::{DeviceMetadataMap, GB, MB};
+use propolis::common::{DeviceMetadataMap, VcpuId, GB, MB};
 use propolis::enlightenment::{bhyve, hyperv, Enlightenment};
 use propolis::firmware::{acpi, smbios};
 use propolis::hw::chipset::{i440fx, Chipset};
@@ -101,7 +101,7 @@ impl From<propolis::exits::Suspend> for InstEvent {
 // derived Debug impl which does read those bits.
 #[allow(dead_code)]
 enum EventCtx {
-    Vcpu(i32),
+    Vcpu(VcpuId),
     Pin(String),
     User(String),
     Other(String),
@@ -711,7 +711,7 @@ impl Instance {
                                     .push(kind.into(), EventCtx::Vcpu(vcpu.id));
                             }
                             exits::Suspend::TripleFault(vcpuid) => {
-                                if vcpuid == -1 || vcpuid == vcpu.id {
+                                if vcpuid.is_none_or(|id| id == vcpu.id) {
                                     inner.eq.push(
                                         kind.into(),
                                         EventCtx::Vcpu(vcpu.id),
@@ -1206,21 +1206,18 @@ fn setup_instance(
     }
 
     // This rejects duplicate IDs and a missing BSP.
-    let apic_id_layout = ApicIdLayout::from_ids(
-        vcpu_ids.iter().map(|&id| u32::from(id)),
-        has_smt,
-        None,
-    )
-    .context("invalid vcpu_ids")?;
+    let apic_id_layout =
+        ApicIdLayout::from_ids(vcpu_ids.iter().copied(), has_smt, None)
+            .context("invalid vcpu_ids")?;
 
     // With SMT enabled, guests will see each core as having two threads
     // distinguished by the low bit of their APIC IDs. With `cpus / 2` cores
     // reported in SMBIOS and CPUID, ensure each sibling pair is present
     // to remain consistent.
     if has_smt {
-        if let Some(id) = apic_id_layout
-            .apic_ids()
-            .find(|&id| !apic_id_layout.contains(id ^ 1))
+        if let Some(id) = vcpu_ids
+            .iter()
+            .find(|&&id| !apic_id_layout.contains(VcpuId::from(id ^ 1)))
         {
             anyhow::bail!(
                 "SMT requires vCPU IDs come in sibling pairs (2n, 2n+1): \
@@ -1241,7 +1238,7 @@ fn setup_instance(
     // A bit of a cheat here but we check that we have distinct entries when
     // we create `apic_id_layout`.
     let contiguous =
-        apic_id_layout.apic_ids().last() == Some(u32::from(cpus - 1));
+        apic_id_layout.vcpu_ids().last() == Some(VcpuId::from(cpus - 1));
     if sockets != 1 && !contiguous {
         anyhow::bail!(
             "non-contiguous vCPU IDs require `single_socket` topology"
@@ -1644,7 +1641,11 @@ fn setup_instance(
 
     let acpi_entries = generate_acpi_tables(
         config.main.acpi_variant,
-        &machine.apic_id_layout().apic_ids().collect::<Vec<_>>(),
+        &machine
+            .apic_id_layout()
+            .vcpu_ids()
+            .map(VcpuId::apic_id)
+            .collect::<Vec<_>>(),
         lowmem,
         &guard.inventory,
         &device_metadata,
@@ -1689,9 +1690,8 @@ fn setup_instance(
         .clear_cpu_topo(cpuid::TopoKind::iter())
         .with_cpu_topo(cpuid::TopoKind::supported());
     for vcpu in machine.vcpus() {
-        let apic_id = u32::try_from(vcpu.id).context("negative vCPU ID")?;
         let vcpu_profile = specializer
-            .execute(base_profile.clone(), layout, apic_id)
+            .execute(base_profile.clone(), layout, vcpu.id)
             .context("failed to specialize cpuid profile")?;
 
         vcpu.set_cpuid(vcpu_profile)?;

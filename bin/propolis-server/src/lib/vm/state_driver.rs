@@ -104,6 +104,7 @@ use std::{
 
 use anyhow::Context;
 use dropshot::HttpError;
+use propolis::common::VcpuId;
 use propolis_api_types::instance::InstanceState;
 use propolis_api_types::instance_spec::{
     components::backends::CrucibleStorageBackend, SpecKey,
@@ -330,7 +331,7 @@ impl guest_event::VcpuEventHandler for InputQueue {
         }
     }
 
-    fn suspend_triple_fault_event(&self, vcpu_id: i32, when: Duration) {
+    fn suspend_triple_fault_event(&self, vcpu_id: VcpuId, when: Duration) {
         let mut guard = self.inner.lock().unwrap();
         if guard.guest_events.enqueue(
             guest_event::GuestEvent::VcpuSuspendTripleFault(vcpu_id, when),
@@ -341,13 +342,13 @@ impl guest_event::VcpuEventHandler for InputQueue {
 
     fn unhandled_vm_exit(
         &self,
-        vcpu_id: i32,
+        vcpu_id: VcpuId,
         exit: propolis::exits::VmExitKind,
     ) {
         panic!("vCPU {vcpu_id}: Unhandled VM exit: {exit:?}");
     }
 
-    fn io_error_event(&self, vcpu_id: i32, error: std::io::Error) {
+    fn io_error_event(&self, vcpu_id: VcpuId, error: std::io::Error) {
         panic!("vCPU {vcpu_id}: Unhandled vCPU error: {error}");
     }
 }

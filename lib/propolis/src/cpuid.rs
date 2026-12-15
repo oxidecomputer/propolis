@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use cpuid_utils::{CpuidIdent, CpuidMapInsertError, CpuidSet, CpuidValues};
 
+use crate::common::VcpuId;
 use crate::topology::ApicIdLayout;
 
 /// Convert a [bhyve_api::vcpu_cpuid_entry] into an ([CpuidIdent],
@@ -82,16 +83,17 @@ impl Specializer {
     }
 
     /// Render an updated [CpuidSet] using the details described in `layout` for
-    /// the vCPU with APIC ID `apic_id`.
+    /// the vCPU `vcpu`.
     pub fn execute(
         &self,
         mut set: CpuidSet,
         layout: &ApicIdLayout,
-        apic_id: u32,
+        vcpu: VcpuId,
     ) -> Result<CpuidSet, SpecializeError> {
-        if !layout.contains(apic_id) {
+        if !layout.contains(vcpu) {
             return Err(SpecializeError::MissingVcpuId);
         }
+        let apic_id = vcpu.apic_id();
 
         // apply any requested topo info fixups
         self.fix_cpu_topo(&mut set, layout, apic_id)?;
@@ -675,15 +677,13 @@ mod test {
     fn layout(
         num_vcpu: u16,
         has_smt: bool,
-        max_vcpuid: Option<i32>,
+        max_vcpuid: Option<u16>,
     ) -> ApicIdLayout {
-        let n = u32::from(num_vcpu);
-        let ids: Vec<u32> = match max_vcpuid {
-            None => (0..n).collect(),
+        let ids: Vec<u16> = match max_vcpuid {
+            None => (0..num_vcpu).collect(),
             Some(max) => {
-                let max = max as u32;
-                let low = n.div_ceil(2);
-                (0..low).chain(max + 1 - (n - low)..=max).collect()
+                let low = num_vcpu.div_ceil(2);
+                (0..low).chain(max + 1 - (num_vcpu - low)..=max).collect()
             }
         };
         ApicIdLayout::from_ids(ids, has_smt, None).unwrap()
@@ -692,8 +692,8 @@ mod test {
     fn specialize(
         vendor: CpuidVendor,
         num_vcpu: u16,
-        max_vcpuid: Option<i32>,
-        id: i32,
+        max_vcpuid: Option<u16>,
+        id: u16,
     ) -> CpuidSet {
         specialize_smt(vendor, num_vcpu, true, max_vcpuid, id)
     }
@@ -702,8 +702,8 @@ mod test {
         vendor: CpuidVendor,
         num_vcpu: u16,
         has_smt: bool,
-        max_vcpuid: Option<i32>,
-        id: i32,
+        max_vcpuid: Option<u16>,
+        id: u16,
     ) -> CpuidSet {
         let (_, cache_kind) = cache_leaf(vendor);
         specialize_smt_topo(
@@ -720,16 +720,16 @@ mod test {
         vendor: CpuidVendor,
         num_vcpu: u16,
         has_smt: bool,
-        max_vcpuid: Option<i32>,
+        max_vcpuid: Option<u16>,
         topo: impl Iterator<Item = TopoKind>,
-        id: i32,
+        id: u16,
     ) -> CpuidSet {
         Specializer::new()
             .with_cpu_topo(topo)
             .execute(
                 base_set(vendor),
                 &layout(num_vcpu, has_smt, max_vcpuid),
-                u32::try_from(id).unwrap(),
+                VcpuId::from(id),
             )
             .unwrap()
     }
@@ -814,8 +814,12 @@ mod test {
                     topo(vendor, &set);
 
                 // Leaf 1 can only report the low 8 bits of the APIC ID.
-                assert_eq!(xapic_id, id as u32 & 0xff, "{vendor} vCPU {id}");
-                assert_eq!(x2apic_id, id as u32, "{vendor} vCPU {id}");
+                assert_eq!(
+                    xapic_id,
+                    u32::from(id) & 0xff,
+                    "{vendor} vCPU {id}"
+                );
+                assert_eq!(x2apic_id, u32::from(id), "{vendor} vCPU {id}");
 
                 // All vCPUs must appear to be in the same package...
                 assert_eq!(core_shift, 9, "{vendor} vCPU {id}");
@@ -837,12 +841,12 @@ mod test {
     #[test]
     fn vcpu_not_in_layout() {
         let layout =
-            ApicIdLayout::from_ids([0, 1, 256, 257], true, None).unwrap();
+            ApicIdLayout::from_ids([0u16, 1, 256, 257], true, None).unwrap();
         for id in [2, 255, 258] {
             let res = Specializer::new().execute(
                 base_set(CpuidVendor::Amd),
                 &layout,
-                id,
+                VcpuId::from(id),
             );
             assert!(
                 matches!(res, Err(SpecializeError::MissingVcpuId)),
@@ -855,17 +859,17 @@ mod test {
     fn sparse_ids_capped_l3() {
         let nz = |n| NonZeroU16::new(n).unwrap();
         let layout =
-            ApicIdLayout::from_ids([0, 1, 256, 257], true, Some(nz(16)))
+            ApicIdLayout::from_ids([0u16, 1, 256, 257], true, Some(nz(16)))
                 .unwrap();
         for vendor in VENDORS {
             let (_, cache_kind) = cache_leaf(vendor);
             let l3_domain = |id| {
                 let set = Specializer::new()
                     .with_cpu_topo([TopoKind::StdB, cache_kind].into_iter())
-                    .execute(base_set(vendor), &layout, id)
+                    .execute(base_set(vendor), &layout, VcpuId::from(id))
                     .unwrap();
                 let TopoDesc { x2apic_id, l3_sharing, .. } = topo(vendor, &set);
-                assert_eq!(x2apic_id, id, "{vendor} vCPU {id}");
+                assert_eq!(x2apic_id, u32::from(id), "{vendor} vCPU {id}");
                 // Intel reports the 16 IDs in each L3 domain, AMD the 2 that
                 // are populated in each.
                 let expected = if vendor.is_intel() { 16 } else { 2 };
@@ -890,7 +894,7 @@ mod test {
                     assert_eq!(smt.eax, shift);
                     assert_eq!(smt.ebx, threads);
                     assert_eq!((smt.ecx >> 8) & 0xff, 1);
-                    assert_eq!(smt.edx, id as u32);
+                    assert_eq!(smt.edx, u32::from(id));
                 }
             }
         }
@@ -1033,7 +1037,11 @@ mod test {
         ] {
             let set = Specializer::new()
                 .with_cpu_topo([TopoKind::Ext8].into_iter())
-                .execute(base.clone(), &layout(num_vcpu, true, None), 0)
+                .execute(
+                    base.clone(),
+                    &layout(num_vcpu, true, None),
+                    VcpuId::BSP,
+                )
                 .unwrap();
             assert_eq!(ext8_ecx(set), ecx, "{num_vcpu} vCPUs");
         }
@@ -1041,7 +1049,7 @@ mod test {
         // Make sure we clear extended NC bits too
         let set = Specializer::new()
             .clear_cpu_topo([TopoKind::Ext8].into_iter())
-            .execute(base, &layout(4, true, None), 0)
+            .execute(base, &layout(4, true, None), VcpuId::BSP)
             .unwrap();
         assert_eq!(ext8_ecx(set), PERF_TSC_SIZE);
     }
@@ -1053,7 +1061,7 @@ mod test {
                 [(255u16, 8), (256, 8), (257, 9), (512, 9)]
             {
                 for has_smt in [true, false] {
-                    let last = i32::from(num_vcpu) - 1;
+                    let last = num_vcpu - 1;
                     for id in
                         [0, 1, 255, last].into_iter().filter(|&id| id <= last)
                     {
@@ -1092,7 +1100,7 @@ mod test {
                             set.get(CpuidIdent::subleaf(0xb, 1)).unwrap();
                         assert_eq!(leafb.eax, core_shift);
                         assert_eq!(leafb.ebx, u32::from(num_vcpu));
-                        assert_eq!(leafb.edx, id as u32);
+                        assert_eq!(leafb.edx, u32::from(id));
                         assert_eq!(leafb.edx >> core_shift, 0);
 
                         // Next the vendor-specific cache topology leaves:
@@ -1123,7 +1131,7 @@ mod test {
 
                         let ext1e =
                             set.get(CpuidIdent::leaf(0x8000_001e)).unwrap();
-                        let id = id as u32;
+                        let id = u32::from(id);
                         assert_eq!(ext1e.eax, id);
                         let (threads, cu) =
                             if has_smt { (2, id >> 1) } else { (1, id) };

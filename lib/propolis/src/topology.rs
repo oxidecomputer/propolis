@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU16;
 
+use crate::common::VcpuId;
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum LayoutError {
     #[error("APIC ID layout must contain at least one ID")]
@@ -16,7 +18,7 @@ pub enum LayoutError {
     #[error("APIC ID layout must contain the BSP (vCPU 0)")]
     MissingBsp,
     #[error("APIC ID {0} appears more than once")]
-    Duplicate(u32),
+    Duplicate(VcpuId),
 }
 
 /// The APIC IDs of a VM's vCPUs and how guests should decompose them.
@@ -35,7 +37,7 @@ pub enum LayoutError {
 /// [`Self::threads_per_package`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApicIdLayout {
-    ids: BTreeSet<u32>,
+    ids: BTreeSet<VcpuId>,
     smt_shift: u32,
     l3_shift: u32,
     package_shift: u32,
@@ -46,12 +48,8 @@ fn bits_for(n: u32) -> u32 {
     u32::BITS - n.leading_zeros()
 }
 
-fn low_bits(id: u32, shift: u32) -> u32 {
-    id & 1u32.unbounded_shl(shift).wrapping_sub(1)
-}
-
-fn pow2(shift: u32) -> u32 {
-    1u32.checked_shl(shift).unwrap_or(u32::MAX)
+fn low_bits(id: VcpuId, shift: u32) -> u32 {
+    id.apic_id() & ((1 << shift) - 1)
 }
 
 impl ApicIdLayout {
@@ -67,24 +65,25 @@ impl ApicIdLayout {
     /// The package covers the whole span of IDs, i.e. its shift is the minimum
     /// needed to address the largest ID.
     pub fn from_ids(
-        ids: impl IntoIterator<Item = u32>,
+        ids: impl IntoIterator<Item = impl Into<VcpuId>>,
         smt: bool,
         max_vcpus_sharing_l3: Option<NonZeroU16>,
     ) -> Result<Self, LayoutError> {
         let mut set = BTreeSet::new();
         for id in ids {
+            let id = id.into();
             if !set.insert(id) {
                 return Err(LayoutError::Duplicate(id));
             }
         }
         let ids = set;
         let max_id = *ids.last().ok_or(LayoutError::Empty)?;
-        if !ids.contains(&0) {
+        if !ids.contains(&VcpuId::BSP) {
             return Err(LayoutError::MissingBsp);
         }
 
         let smt_shift = u32::from(smt);
-        let package_shift = bits_for(max_id).max(smt_shift);
+        let package_shift = bits_for(max_id.apic_id()).max(smt_shift);
         let l3_shift = match max_vcpus_sharing_l3 {
             Some(max) => bits_for(u32::from(max.get()) - 1)
                 .clamp(smt_shift, package_shift),
@@ -99,7 +98,7 @@ impl ApicIdLayout {
         // the highest ID to cover the entire domain.
         let threads_per_l3 = ids
             .iter()
-            .map(|&id| low_bits(id, l3_shift).saturating_add(1))
+            .map(|&id| low_bits(id, l3_shift) + 1)
             .max()
             .expect("layout is not empty");
 
@@ -112,7 +111,7 @@ impl ApicIdLayout {
         smt: bool,
         max_vcpus_sharing_l3: Option<NonZeroU16>,
     ) -> Self {
-        Self::from_ids(0..u32::from(count.get()), smt, max_vcpus_sharing_l3)
+        Self::from_ids(0..count.get(), smt, max_vcpus_sharing_l3)
             .expect("contiguous IDs from 0 are a valid layout")
     }
 
@@ -121,8 +120,8 @@ impl ApicIdLayout {
         Self::contiguous(NonZeroU16::MIN, false, None)
     }
 
-    /// The APIC IDs of the VM's vCPUs, in ascending order.
-    pub fn apic_ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+    /// The IDs (and so APIC IDs) of the VM's vCPUs, in ascending order.
+    pub fn vcpu_ids(&self) -> impl ExactSizeIterator<Item = VcpuId> + '_ {
         self.ids.iter().copied()
     }
 
@@ -132,7 +131,7 @@ impl ApicIdLayout {
     }
 
     /// Whether `id` is one of the layout's APIC IDs.
-    pub fn contains(&self, id: u32) -> bool {
+    pub fn contains(&self, id: VcpuId) -> bool {
         self.ids.contains(&id)
     }
 
@@ -158,17 +157,17 @@ impl ApicIdLayout {
 
     /// Addressable APIC IDs in an L3 cache domain: `2^l3_shift`.
     pub fn ids_per_l3(&self) -> u32 {
-        pow2(self.l3_shift)
+        1 << self.l3_shift
     }
 
     /// Addressable APIC IDs in a package: `2^package_shift`.
     pub fn ids_per_package(&self) -> u32 {
-        pow2(self.package_shift)
+        1 << self.package_shift
     }
 
     /// Addressable core IDs in a package: `2^(package_shift - smt_shift)`.
     pub fn core_ids_per_package(&self) -> u32 {
-        pow2(self.package_shift - self.smt_shift)
+        1 << (self.package_shift - self.smt_shift)
     }
 
     /// The number of vCPUs to report as sharing an L3 cache.
@@ -185,7 +184,7 @@ impl ApicIdLayout {
 
 impl fmt::Debug for ApicIdLayout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        struct ApicIds<'a>(&'a BTreeSet<u32>);
+        struct ApicIds<'a>(&'a BTreeSet<VcpuId>);
         impl fmt::Debug for ApicIds<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 use itertools::Itertools;
@@ -194,7 +193,7 @@ impl fmt::Debug for ApicIdLayout {
                     .iter()
                     .copied()
                     .enumerate()
-                    .chunk_by(|&(i, id)| id as usize - i);
+                    .chunk_by(|&(i, id)| id.apic_id() as usize - i);
                 for (i, (_, mut run)) in runs.into_iter().enumerate() {
                     let sep = if i == 0 { "" } else { "," };
                     let (_, start) = run.next().unwrap();
