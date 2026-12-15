@@ -216,6 +216,7 @@ pub struct SmbStringNulError();
 #[cfg(test)]
 mod test {
     use super::*;
+    use std::mem::offset_of;
 
     #[test]
     fn smbios_v2_7() {
@@ -226,6 +227,13 @@ mod test {
         let bytes = tables.commit();
         assert_eq!(sum_bytes(&bytes.entry_point), 0);
         assert_eq!(bytes.entry_point[0..4], *b"_SM_");
+        assert_eq!(
+            read_u16(
+                &bytes.structure_table,
+                offset_of!(bits::Type4V2_7, core_count)
+            ),
+            4,
+        );
     }
 
     #[test]
@@ -237,9 +245,29 @@ mod test {
         let bytes = tables.commit();
         assert_eq!(sum_bytes(&bytes.entry_point), 0);
         assert_eq!(bytes.entry_point[0..5], *b"_SM3_");
+        assert_eq!(
+            read_u16(
+                &bytes.structure_table,
+                offset_of!(bits::Type4V3_0, core_count)
+            ),
+            0xff,
+        );
+        assert_eq!(
+            read_u16(
+                &bytes.structure_table,
+                offset_of!(bits::Type4V3_0, core_count2)
+            ),
+            300,
+        );
     }
 
     fn sum_bytes(data: &[u8]) -> u8 {
         data.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte))
+    }
+
+    pub fn read_u16(data: &[u8], offset: usize) -> u16 {
+        u16::from_le_bytes(
+            <[u8; 2]>::try_from(&data[offset..offset + 2]).unwrap(),
+        )
     }
 }

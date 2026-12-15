@@ -668,6 +668,7 @@ pub mod type4 {
     #[cfg(test)]
     mod test {
         use super::*;
+        use crate::firmware::smbios::test::read_u16;
         use std::mem::offset_of;
 
         enum_serde_roundtrip_tests! {
@@ -746,12 +747,6 @@ pub mod type4 {
                 read_u16(&data, offset_of!(bits::Type4V3_0, thread_count2)),
                 table.thread_count
             );
-        }
-
-        fn read_u16(data: &[u8], offset: usize) -> u16 {
-            u16::from_le_bytes(
-                <[u8; 2]>::try_from(&data[offset..offset + 2]).unwrap(),
-            )
         }
     }
 }

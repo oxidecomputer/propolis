@@ -404,7 +404,7 @@ pub(crate) unsafe trait RawTable: Sized {
 #[cfg(test)]
 mod test {
     use super::*;
-    use std::mem::size_of;
+    use std::mem::{offset_of, size_of};
 
     #[test]
     fn entry_point_32() {
@@ -424,35 +424,35 @@ mod test {
         assert_eq!(size_of::<Type0>(), 0x18);
         let data = Type0::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 0, "type byte incorrect")
+        assert_header::<Type0>(data_raw, 0);
     }
     #[test]
     fn system_information() {
         assert_eq!(size_of::<Type1>(), 0x1b);
         let data = Type1::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 1, "type byte incorrect")
+        assert_header::<Type1>(data_raw, 1);
     }
     #[test]
     fn baseboard_information() {
         assert_eq!(size_of::<Type2>(), 0xf);
         let data = Type2::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 2, "type byte incorrect")
+        assert_header::<Type2>(data_raw, 2);
     }
     #[test]
     fn system_enclosure() {
         assert_eq!(size_of::<Type3>(), 0x15);
         let data = Type3::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 3, "type byte incorrect")
+        assert_header::<Type3>(data_raw, 3);
     }
     #[test]
     fn processor_information_v2_7() {
         assert_eq!(size_of::<Type4V2_7>(), 0x2a);
         let data = Type4V2_7::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 4, "type byte incorrect")
+        assert_header::<Type4V2_7>(data_raw, 4);
     }
 
     #[test]
@@ -460,27 +460,42 @@ mod test {
         assert_eq!(size_of::<Type4V3_0>(), 0x30);
         let data = Type4V3_0::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 4, "type byte incorrect")
+        assert_header::<Type4V3_0>(data_raw, 4);
     }
     #[test]
     fn physical_memory_array() {
         assert_eq!(size_of::<Type16>(), 0x17);
         let data = Type16::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 16, "type byte incorrect")
+        assert_header::<Type16>(data_raw, 16);
     }
     #[test]
     fn memory_device() {
         assert_eq!(size_of::<Type17>(), 0x28);
         let data = Type17::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 17, "type byte incorrect")
+        assert_header::<Type17>(data_raw, 17);
     }
     #[test]
     fn system_boot_information() {
         assert_eq!(size_of::<Type32>(), 0xa);
         let data = Type32::new(0xfffe);
         let data_raw = data.to_raw_bytes();
-        assert_eq!(data_raw[0], 32, "type byte incorrect")
+        assert_header::<Type32>(data_raw, 32);
+    }
+
+    fn assert_header<T>(data: &[u8], stype: u8) {
+        let length = size_of::<T>();
+        assert_eq!(
+            data[offset_of!(StructureHeader, stype)],
+            stype,
+            "type byte incorrect"
+        );
+        assert_eq!(
+            data[offset_of!(StructureHeader, length)],
+            length as u8,
+            "length byte incorrect"
+        );
+        assert!(data.len() >= length, "data length incorrect");
     }
 }
