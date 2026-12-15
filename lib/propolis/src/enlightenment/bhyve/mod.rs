@@ -71,14 +71,15 @@ impl Lifecycle for BhyveGuestInterface {
 
 impl Enlightenment for BhyveGuestInterface {
     fn add_cpuid(&self, cpuid: &mut CpuidSet) -> Result<(), AddCpuidError> {
+        let mut bhyve_base_leaf = BHYVE_LEAF_0_VALUES;
+        let mut max_hv_leaf = HYPERVISOR_BASE_LEAF;
+
         let mut to_add = CpuidSet::new(cpuid.vendor());
-        to_add
-            .insert(CpuidIdent::leaf(HYPERVISOR_BASE_LEAF), BHYVE_LEAF_0_VALUES)
-            .expect("the map was previously empty");
 
         let mut leaf_1_eax = BhyveLeaf1Eax::default();
         if self.features.ext_msi_dest_id {
             leaf_1_eax |= BhyveLeaf1Eax::EXT_MSI_DEST_ID;
+            max_hv_leaf = max_hv_leaf.max(BHYVE_FEATURES_CPUID_LEAF_1.leaf);
         }
         to_add
             .insert(
@@ -86,6 +87,11 @@ impl Enlightenment for BhyveGuestInterface {
                 CpuidValues { eax: leaf_1_eax.bits(), ..Default::default() },
             )
             .expect("bhyve CPUID values don't conflict");
+
+        bhyve_base_leaf.eax = max_hv_leaf;
+        to_add
+            .insert(CpuidIdent::leaf(HYPERVISOR_BASE_LEAF), bhyve_base_leaf)
+            .expect("the map was previously empty");
 
         super::add_cpuid(cpuid, to_add)
     }
