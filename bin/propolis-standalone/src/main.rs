@@ -1182,44 +1182,88 @@ fn setup_instance(
     let cpus =
         NonZeroU16::new(config.main.cpus).context("`cpus` must be non-zero")?;
 
-    let legacy = match config.main.cpu_topology.as_str() {
-        "single_socket" => false,
-        "legacy_single_thread_sockets" => true,
-        other => anyhow::bail!(
-            "cpu_topology must be omitted, \"single_socket\" \
-             or \"legacy_single_thread_sockets\". got: {other}"
-        ),
+    // The topology is a named preset or an explicit table. `None` is the
+    // legacy preset.
+    let topo = match &config.main.cpu_topology {
+        None
+        | Some(config::CpuTopology::Preset(
+            config::CpuTopologyPreset::SingleSocket,
+        )) => Some(config::ExplicitCpuTopology::default()),
+        Some(config::CpuTopology::Preset(
+            config::CpuTopologyPreset::LegacySingleThreadSockets,
+        )) => None,
+        Some(config::CpuTopology::Explicit(topo)) => Some(topo.clone()),
     };
+    let legacy = topo.is_none();
 
-    let smt = if legacy { Smt::Disabled } else { Smt::Enabled };
-    let mut apic_id_layout = match &config.main.vcpu_ids {
-        Some(ids) => {
-            if ids.len() != usize::from(cpus.get()) {
+    let apic_id_layout = match topo {
+        None => {
+            // Match propolis-server's legacy topology: every vCPU a
+            // single-thread core, one L3 shared by all of them, and L1/L2
+            // reported as shared by two threads.
+            ApicIdLayout::contiguous(cpus, Smt::Disabled)
+                .with_max_vcpus_sharing_l3(cpus)
+                .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap())
+        }
+        Some(topo) => {
+            let sockets = topo.sockets;
+            if !cpus.get().is_multiple_of(sockets.get()) {
                 anyhow::bail!(
-                    "vcpu_ids has {} entries but cpus is {cpus}",
-                    ids.len()
+                    "{cpus} vCPUs do not divide evenly into {sockets} sockets"
                 );
             }
-            ApicIdLayout::from_ids(ids.iter().copied(), smt)
-                .context("invalid vcpu_ids")?
+
+            let vcpus_per_socket = NonZeroU16::new(cpus.get() / sockets.get())
+                .expect("cpus is a non-zero multiple of sockets");
+
+            let smt = if topo.smt { Smt::Enabled } else { Smt::Disabled };
+
+            // A socket is a power-of-two range of APIC IDs, so contiguous IDs
+            // only form power-of-two sockets, while gaps in `vcpu_ids` allow
+            // other sizes (e.g., two sockets of 12 as 0-11 and 16-27).
+            let layout = match &topo.vcpu_ids {
+                Some(ids) => {
+                    if ids.len() != usize::from(cpus.get()) {
+                        anyhow::bail!(
+                            "vcpu_ids has {} entries but cpus is {cpus}",
+                            ids.len()
+                        );
+                    }
+                    ApicIdLayout::from_ids_multi(
+                        ids.iter().copied(),
+                        smt,
+                        sockets,
+                    )
+                    .context("invalid vcpu_ids")?
+                }
+                None => {
+                    ApicIdLayout::from_ids_multi(0..cpus.get(), smt, sockets)
+                        .context("invalid cpu_topology")?
+                }
+            };
+
+            // The split must come out even.
+            let packages = layout.packages();
+            if packages
+                .iter()
+                .any(|package| package.num_vcpus != vcpus_per_socket.get())
+            {
+                anyhow::bail!(
+                    "vCPU IDs do not form {sockets} sockets of \
+                     {vcpus_per_socket} vCPUs, but sockets of {:?}.",
+                    packages
+                        .iter()
+                        .map(|package| package.num_vcpus)
+                        .collect::<Vec<_>>()
+                );
+            }
+
+            match topo.max_vcpus_sharing_l3 {
+                Some(max) => layout.with_max_vcpus_sharing_l3(max),
+                None => layout,
+            }
         }
-        None => ApicIdLayout::contiguous(cpus, smt),
     };
-
-    if legacy {
-        if !apic_id_layout.is_contiguous() {
-            anyhow::bail!(
-                "non-contiguous vCPU IDs require `single_socket` topology"
-            );
-        }
-
-        // Match propolis-server's legacy topology: every vCPU a single-thread
-        // core, one L3 shared by all of them, and L1/L2 reported as shared by
-        // two threads.
-        apic_id_layout = apic_id_layout
-            .with_max_vcpus_sharing_l3(cpus)
-            .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap());
-    }
 
     let memsize: usize = config.main.memory * MB;
     let lowmem = memsize.min(3 * GB);

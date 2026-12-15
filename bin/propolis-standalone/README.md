@@ -26,16 +26,29 @@ memory = 1024
 # Override boot order (via communication to OVMF bootrom)
 # boot_order = ["net0", "block0"]
 
-# The vCPU topology to expose to the guest:
+# The vCPU topology to expose to the guest, as a named preset here or an
+# explicit [main.cpu_topology] table as below:
 # - single_socket: all vCPUs in one socket with SMT enabled (default)
 # - legacy_single_thread_sockets: each vCPU as a separate socket with SMT disabled
 # cpu_topology = "single_socket"
 
+# An explicit vCPU topology, instead of a named preset. Every key is optional
+# and an empty table is the same as "single_socket".
+# [main.cpu_topology]
 # Assign specific (possibly sparse) IDs to the vCPUs, which bhyve also uses as
 # their APIC IDs. There must be `cpus` entries, including 0 (default: 0..cpus)
-# Sparse IDs require cpu_topology = "single_socket", and since that enables SMT,
-# IDs must come in sibling pairs (2n, 2n+1).
-# vcpu_ids = [0, 1, 128, 129]
+# With SMT, IDs 2n and 2n+1 are sibling threads of one core, and a core may
+# have just one of them.
+# vcpu_ids = [0, 1, 256, 257]
+# Sockets to split the vCPUs into. A socket is a power-of-two range of APIC
+# IDs, so with contiguous vcpu_ids each socket must hold a power of two vCPUs.
+# Other sizes need gaps in vcpu_ids, e.g. two sockets of 12 as 0-11 and 16-27.
+# sockets = 2
+# Whether cores have two SMT threads (default: true)
+# smt = true
+# The most vCPUs sharing an L3 cache (default: all vCPUs of a socket). Also a
+# power-of-two range of APIC IDs, with the same caveat as sockets.
+# max_vcpus_sharing_l3 = 8
 
 [block_dev.alpine_iso]
 type = "file"
