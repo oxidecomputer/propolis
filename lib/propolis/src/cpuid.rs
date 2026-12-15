@@ -259,7 +259,7 @@ impl Specializer {
                     let lproc = if vendor.is_intel() {
                         layout.ids_per_package()
                     } else {
-                        layout.threads_per_package()
+                        u32::from(layout.threads_per_package())
                     };
                     ent.ebx &= !LEAF1_EBX_LPROC_MASK;
                     ent.ebx |= lproc.min(0xff) << 16;
@@ -328,17 +328,30 @@ impl Specializer {
                         // processor)
                         subleaf.eax |= (cores.min(LEAF4_MAX_CORES) - 1) << 26;
 
-                        // L1/L2 shared by SMT siblings, L3 by the vCPUs in
-                        // the layout's L3 domain.
+                        // L1/L2 shared by SMT siblings (unless the layout
+                        // overrides that), L3 by the vCPUs in the layout's
+                        // L3 domain.
                         //
                         // Per Intel SDM, EAX[25:14] is "Maximum number of
                         // addressable IDs for logical processors sharing this
                         // cache". Add one to get the actual count; the nearest
                         // power of 2 >= that value gives the APIC ID mask width.
                         if level < 3 {
+                            let sharing = layout.threads_per_l1l2();
+                            if sharing - 1 > 0xfff {
+                                return Err(
+                                    SpecializeError::IncompatibleTopology {
+                                        leaf,
+                                        value: sharing,
+                                        why: Some(
+                                            "more vCPUs sharing L1/L2 than \
+                                            leaf 4 can express",
+                                        ),
+                                    },
+                                );
+                            }
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
-                            subleaf.eax |=
-                                (layout.threads_per_core() - 1) << 14;
+                            subleaf.eax |= (sharing - 1) << 14;
                         } else {
                             subleaf.eax &= !LEAF4_EAX_VCPU_MASK;
                             // Like the core count, this is a number of
@@ -415,7 +428,7 @@ impl Specializer {
                         CpuidIdent::subleaf(leaf, 1),
                         CpuidValues {
                             eax: core_shift,
-                            ebx: layout.threads_per_package(),
+                            ebx: u32::from(layout.threads_per_package()),
                             ecx: 0x201,
                             edx: apic_id,
                         },
@@ -445,7 +458,8 @@ impl Specializer {
                     // this and derive the APIC ID layout from ApicIdSize below
                     // when it is non-zero, and prefer leaf B over this leaf
                     // entirely when it is present.
-                    ext_8h.ecx |= layout.threads_per_package().min(0x1000) - 1;
+                    ext_8h.ecx |=
+                        u32::from(layout.threads_per_package()).min(0x1000) - 1;
                     // Like leaf B's core shift, this must cover the whole range
                     // of (possibly sparse) APIC IDs, not just the vCPU count.
                     let apic_id_size = layout.package_shift();
@@ -477,7 +491,7 @@ impl Specializer {
 
                         let num_sharing_cache = match cache_level {
                             // CacheLevel = Level 1 or Level 2
-                            0b001 | 0b010 => layout.threads_per_core(),
+                            0b001 | 0b010 => layout.threads_per_l1l2(),
                             // CacheLevel = Level 3. Note this can be fewer
                             // than share L1/L2 (one vCPU with SMT, as legacy
                             // topologies have); that's preserved for existing
@@ -686,7 +700,7 @@ mod test {
                 (0..low).chain(max + 1 - (num_vcpu - low)..=max).collect()
             }
         };
-        ApicIdLayout::from_ids(ids, has_smt, None).unwrap()
+        ApicIdLayout::from_ids(ids, has_smt).unwrap()
     }
 
     fn specialize(
@@ -840,8 +854,7 @@ mod test {
 
     #[test]
     fn vcpu_not_in_layout() {
-        let layout =
-            ApicIdLayout::from_ids([0u16, 1, 256, 257], true, None).unwrap();
+        let layout = ApicIdLayout::from_ids([0u16, 1, 256, 257], true).unwrap();
         for id in [2, 255, 258] {
             let res = Specializer::new().execute(
                 base_set(CpuidVendor::Amd),
@@ -857,10 +870,9 @@ mod test {
 
     #[test]
     fn sparse_ids_capped_l3() {
-        let nz = |n| NonZeroU16::new(n).unwrap();
-        let layout =
-            ApicIdLayout::from_ids([0u16, 1, 256, 257], true, Some(nz(16)))
-                .unwrap();
+        let layout = ApicIdLayout::from_ids([0u16, 1, 256, 257], true)
+            .unwrap()
+            .with_max_vcpus_sharing_l3(NonZeroU16::new(16).unwrap());
         for vendor in VENDORS {
             let (_, cache_kind) = cache_leaf(vendor);
             let l3_domain = |id| {
@@ -896,6 +908,38 @@ mod test {
                     assert_eq!((smt.ecx >> 8) & 0xff, 1);
                     assert_eq!(smt.edx, u32::from(id));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn l1l2_sharing_override() {
+        // A legacy topology with 3 single-thread vCPUs would have has_smt set
+        // and thus its L1/L2 reported as shared by two threads, even though the
+        // vCPU IDs themselves had no SMT bit.
+        //
+        // The L1/L2/L3 overrides should only affect the cache leaves.
+        let nz = |n| NonZeroU16::new(n).unwrap();
+        let layout = ApicIdLayout::contiguous(nz(3), false)
+            .with_max_vcpus_sharing_l3(nz(3))
+            .with_vcpus_sharing_l1l2(nz(2));
+        assert_eq!(layout.num_cores(), 3);
+        assert_eq!(layout.threads_per_core(), 1);
+        for vendor in VENDORS {
+            let (cache_leaf, cache_kind) = cache_leaf(vendor);
+            for id in 0..3u16 {
+                let set = Specializer::new()
+                    .with_cpu_topo([TopoKind::StdB, cache_kind].into_iter())
+                    .execute(base_set(vendor), &layout, VcpuId::from(id))
+                    .unwrap();
+                let l1 = set.get(CpuidIdent::subleaf(cache_leaf, 0)).unwrap();
+                assert_eq!(((l1.eax >> 14) & 0xfff) + 1, 2, "{vendor} {id}");
+                let TopoDesc { core_shift, l3_sharing, .. } =
+                    topo(vendor, &set);
+                assert_eq!(core_shift, 2, "{vendor} {id}");
+                assert_eq!(l3_sharing, expected_l3_sharing(vendor, 3));
+                let smt = set.get(CpuidIdent::subleaf(0xb, 0)).unwrap();
+                assert_eq!((smt.eax, smt.ebx), (0, 1), "{vendor} {id}");
             }
         }
     }

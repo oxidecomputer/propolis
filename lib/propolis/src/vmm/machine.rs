@@ -209,7 +209,6 @@ impl Machine {
 ///     .apic_id_layout(ApicIdLayout::contiguous(
 ///         NonZeroU16::new(4).unwrap(),
 ///         true,
-///         None,
 ///     )).unwrap()
 ///     .add_mem_region(0, 0xc000_0000, "lowmem").unwrap()
 ///     .add_mem_region(0x1_0000_0000, 0xc000_0000, "highmem").unwrap()

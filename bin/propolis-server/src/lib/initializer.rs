@@ -1340,22 +1340,11 @@ impl MachineInitializer<'_> {
             .and_then(|vals| propolis::cpuid::parse_brand_string(vals).ok())
             .unwrap_or_default();
 
-        // Note that propolis-server checks more than just has_smt, unlike
-        // propolis-standalone.  Before CPU topologies were configurable, Type 4
-        // tables happened to omit HARDWARE_THREAD, even if `has_smt` was set.
-        // Likewise, the core count did not reflect SMT, even if we hoped CPUID
-        // would.  This happened to be fine in an Oxide rack, because the
-        // initial topology also happened to be single (non-SMT) threads
-        // per-socket. Conversely, this was wrong on Intel, where the guest
-        // topology was one socket with SMT, but these details were not
-        // reflected in the SMBIOS Type 4 table.  See `VmTopology::new()` for
-        // more details.
-        //
-        // At some point we will likely alter the meaning of has_smt in specs so
-        // that it can be taken as-is (see Propolis#1265 at the least)
-        let topo = &self.spec.board.topology;
-        let core_count = topo.smbios_core_count();
-        let thread_count = topo.smbios_thread_count();
+        // There is (for now) a single Type 4 table describing all vCPUs,
+        // regardless of the socket count.
+        let layout = self.machine.apic_id_layout();
+        let core_count = layout.num_cores();
+        let thread_count = layout.threads_per_package();
 
         let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
@@ -1374,7 +1363,7 @@ impl MachineInitializer<'_> {
             ..Default::default()
         };
 
-        if topo.smbios_hardware_thread() {
+        if layout.has_smt() {
             smb_type4.proc_characteristics |=
                 type4::Characteristics::HARDWARE_THREAD;
         }

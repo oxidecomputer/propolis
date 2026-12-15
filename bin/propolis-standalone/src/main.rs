@@ -910,8 +910,9 @@ struct SmbiosParams {
     memory_size: usize,
     rom_size: usize,
     rom_version: String,
-    num_cpus: u16,
-    has_smt: bool,
+    core_count: u16,
+    thread_count: u16,
+    hardware_thread: bool,
     cpuid_ident: Option<CpuidValues>,
     cpuid_procname: Option<[CpuidValues; 3]>,
 }
@@ -984,9 +985,8 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         .and_then(|e| cpuid::parse_brand_string(e).ok())
         .unwrap_or("".to_string());
 
-    let thread_count = params.num_cpus;
-    let core_count =
-        if params.has_smt { params.num_cpus / 2 } else { params.num_cpus };
+    let core_count = params.core_count;
+    let thread_count = params.thread_count;
 
     let mut smb_type4 = smbios::table::Type4 {
         proc_type: type4::ProcType::Central,
@@ -1007,7 +1007,7 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         ..Default::default()
     };
 
-    if params.has_smt {
+    if params.hardware_thread {
         smb_type4.proc_characteristics |=
             type4::Characteristics::HARDWARE_THREAD;
     }
@@ -1199,33 +1199,10 @@ fn setup_instance(
         ),
     };
 
-    if has_smt && !cpus.is_multiple_of(2) {
-        anyhow::bail!(
-            "SMT requires vCPU count is a multiple of two (got: {cpus})"
-        );
-    }
-
     // This rejects duplicate IDs and a missing BSP.
     let apic_id_layout =
-        ApicIdLayout::from_ids(vcpu_ids.iter().copied(), has_smt, None)
+        ApicIdLayout::from_ids(vcpu_ids.iter().copied(), has_smt)
             .context("invalid vcpu_ids")?;
-
-    // With SMT enabled, guests will see each core as having two threads
-    // distinguished by the low bit of their APIC IDs. With `cpus / 2` cores
-    // reported in SMBIOS and CPUID, ensure each sibling pair is present
-    // to remain consistent.
-    if has_smt {
-        if let Some(id) = vcpu_ids
-            .iter()
-            .find(|&&id| !apic_id_layout.contains(VcpuId::from(id ^ 1)))
-        {
-            anyhow::bail!(
-                "SMT requires vCPU IDs come in sibling pairs (2n, 2n+1): \
-                 vCPU {id} is missing its sibling {}",
-                id ^ 1
-            );
-        }
-    }
 
     if !cpus.is_multiple_of(sockets) {
         anyhow::bail!(
@@ -1610,8 +1587,9 @@ fn setup_instance(
                 .bootrom_version
                 .clone()
                 .unwrap_or_else(|| "v0.0.1-alpha 1".to_string()),
-            num_cpus: cpus,
-            has_smt,
+            core_count: machine.apic_id_layout().num_cores(),
+            thread_count: machine.apic_id_layout().threads_per_package(),
+            hardware_thread: machine.apic_id_layout().has_smt(),
             cpuid_ident,
             cpuid_procname,
         })

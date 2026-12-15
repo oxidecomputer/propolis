@@ -11,6 +11,8 @@ use std::num::NonZeroU16;
 
 use crate::common::VcpuId;
 
+use itertools::Itertools;
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum LayoutError {
     #[error("APIC ID layout must contain at least one ID")]
@@ -35,6 +37,11 @@ pub enum LayoutError {
 /// populating only some of them, as hardware does. The counts reported to
 /// guests account for this (see [`Self::threads_per_l3`] and
 /// [`Self::threads_per_package`]).
+///
+/// Cache sharing is configured separately from the IDs, with
+/// [`Self::with_max_vcpus_sharing_l3`] and [`Self::with_vcpus_sharing_l1l2`].
+/// By default one L3 spans the package and L1/L2 are shared by the threads of
+/// a core.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApicIdLayout {
     ids: BTreeSet<VcpuId>,
@@ -42,6 +49,7 @@ pub struct ApicIdLayout {
     l3_shift: u32,
     package_shift: u32,
     threads_per_l3: u32,
+    threads_per_l1l2: u32,
 }
 
 fn bits_for(n: u32) -> u32 {
@@ -55,19 +63,15 @@ fn low_bits(id: VcpuId, shift: u32) -> u32 {
 impl ApicIdLayout {
     /// A single-package layout of the given APIC IDs.
     ///
+    /// * `ids`: the APIC IDs for whose layout to return.
     /// * `smt`: whether pairs of IDs differing only in bit 0 are SMT siblings
     ///   in one core. A core may have only one of its threads populated.
-    /// * `max_vcpus_sharing_l3`: the most vCPUs that share an L3 cache. The
-    ///   L3 domain is the smallest power-of-two range of IDs that holds this
-    ///   many, capped at the package. Passing `None` instead, shares one L3
-    ///   across the whole package.
     ///
     /// The package covers the whole span of IDs, i.e. its shift is the minimum
     /// needed to address the largest ID.
     pub fn from_ids(
         ids: impl IntoIterator<Item = impl Into<VcpuId>>,
         smt: bool,
-        max_vcpus_sharing_l3: Option<NonZeroU16>,
     ) -> Result<Self, LayoutError> {
         let mut set = BTreeSet::new();
         for id in ids {
@@ -84,40 +88,64 @@ impl ApicIdLayout {
 
         let smt_shift = u32::from(smt);
         let package_shift = bits_for(max_id.apic_id()).max(smt_shift);
-        let l3_shift = match max_vcpus_sharing_l3 {
-            Some(max) => bits_for(u32::from(max.get()) - 1)
-                .clamp(smt_shift, package_shift),
-            None => package_shift,
-        };
 
+        Ok(Self {
+            ids,
+            smt_shift,
+            l3_shift: package_shift,
+            package_shift,
+            threads_per_l3: 0,
+            threads_per_l1l2: 1 << smt_shift,
+        }
+        .with_l3_shift(package_shift))
+    }
+
+    /// Caps the number of vCPUs sharing an L3 cache. The L3 domain is the
+    /// smallest power-of-two range of IDs that holds `max` vCPUs, capped at
+    /// the package and no smaller than a core.
+    pub fn with_max_vcpus_sharing_l3(self, max: NonZeroU16) -> Self {
+        let l3_shift = bits_for(u32::from(max.get()) - 1)
+            .clamp(self.smt_shift, self.package_shift);
+        self.with_l3_shift(l3_shift)
+    }
+
+    /// Reports L1 and L2 caches as shared by `vcpus` threads, rather than by
+    /// the threads of a core.
+    ///
+    /// This exists for propolis-server's legacy topology, which has always
+    /// specialized 8000_001D's L1/L2 NumSharingCache as 2 for single-thread
+    /// vCPUs. Guests don't act on it (that topology also clears leaf B and
+    /// TOPOEXT), but instances expect their CPUID to stay stable.
+    pub fn with_vcpus_sharing_l1l2(self, vcpus: NonZeroU16) -> Self {
+        Self { threads_per_l1l2: u32::from(vcpus.get()), ..self }
+    }
+
+    fn with_l3_shift(mut self, l3_shift: u32) -> Self {
+        self.l3_shift = l3_shift;
         // Guests map a given ID to its L3 domain by shifting off `⌈log2(N)⌉`
         // bits, where N is the reported count of vCPUs sharing an L3 cache.
         // With sparse IDs, each L3 domain may not be populated densely from
         // its start, so reporting the actual population as the count could
         // underestimate the required shift. Instead, we report one more than
         // the highest ID to cover the entire domain.
-        let threads_per_l3 = ids
+        self.threads_per_l3 = self
+            .ids
             .iter()
             .map(|&id| low_bits(id, l3_shift) + 1)
             .max()
             .expect("layout is not empty");
-
-        Ok(Self { ids, smt_shift, l3_shift, package_shift, threads_per_l3 })
+        self
     }
 
     /// A single-package layout of APIC IDs `0..count`. See [`Self::from_ids`].
-    pub fn contiguous(
-        count: NonZeroU16,
-        smt: bool,
-        max_vcpus_sharing_l3: Option<NonZeroU16>,
-    ) -> Self {
-        Self::from_ids(0..count.get(), smt, max_vcpus_sharing_l3)
+    pub fn contiguous(count: NonZeroU16, smt: bool) -> Self {
+        Self::from_ids(0..count.get(), smt)
             .expect("contiguous IDs from 0 are a valid layout")
     }
 
     /// APIC ID layout for a single vCPU without SMT.
     pub fn single_vcpu() -> Self {
-        Self::contiguous(NonZeroU16::MIN, false, None)
+        Self::contiguous(NonZeroU16::MIN, false)
     }
 
     /// The IDs (and so APIC IDs) of the VM's vCPUs, in ascending order.
@@ -135,9 +163,21 @@ impl ApicIdLayout {
         self.ids.contains(&id)
     }
 
+    /// Whether the vCPUs are SMT siblings in pairs.
+    pub fn has_smt(&self) -> bool {
+        self.smt_shift > 0
+    }
+
     /// Bits of an APIC ID that select a thread within its core.
     pub fn smt_shift(&self) -> u32 {
         self.smt_shift
+    }
+
+    /// The number of cores with at least one vCPU populated.
+    pub fn num_cores(&self) -> u16 {
+        let shift = self.smt_shift();
+        let cores = self.ids.iter().map(|id| id.apic_id() >> shift).dedup();
+        u16::try_from(cores.count()).expect("core count fits in u16")
     }
 
     /// Bits of an APIC ID that select a vCPU within its L3 cache domain.
@@ -151,8 +191,18 @@ impl ApicIdLayout {
     }
 
     /// Threads per core: 2 with SMT, otherwise 1.
+    ///
+    /// This is the addressable count, regardless of whether or not every core
+    /// has both threads populated.
     pub fn threads_per_core(&self) -> u32 {
         1 << self.smt_shift
+    }
+
+    /// The number of vCPUs to report as sharing an L1 or L2 cache: the
+    /// threads of a core, unless overridden by
+    /// [`Self::with_vcpus_sharing_l1l2`].
+    pub fn threads_per_l1l2(&self) -> u32 {
+        self.threads_per_l1l2
     }
 
     /// Addressable APIC IDs in an L3 cache domain: `2^l3_shift`.
@@ -176,9 +226,9 @@ impl ApicIdLayout {
     }
 
     /// The number of vCPUs in a package.
-    pub fn threads_per_package(&self) -> u32 {
+    pub fn threads_per_package(&self) -> u16 {
         // XXX: layouts are currently always a single package
-        u32::try_from(self.ids.len()).expect("vCPU count fits in u32")
+        u16::try_from(self.ids.len()).expect("vCPU count fits in u16")
     }
 }
 
@@ -187,7 +237,6 @@ impl fmt::Debug for ApicIdLayout {
         struct ApicIds<'a>(&'a BTreeSet<VcpuId>);
         impl fmt::Debug for ApicIds<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                use itertools::Itertools;
                 let runs = self
                     .0
                     .iter()
