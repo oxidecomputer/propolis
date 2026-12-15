@@ -8,14 +8,18 @@
 use std::collections::BTreeMap;
 
 use propolis_api_types::instance_spec::SpecKey;
-use propolis_api_types_versions::{v6, v7, v9};
+use propolis_api_types_versions::{v10, v6, v7, v9};
 
-use super::{builder::SpecBuilder, ApiSpecError, Spec, VmTopology};
+use super::{
+    builder::SpecBuilder, ApiSpecError, LegacyApiSpecError, Spec, VmTopology,
+};
 use crate::migrate::MigrateError;
 use crate::spec::{api_spec_latest, api_spec_v6};
 
-impl From<Spec> for v9::instance_spec::InstanceSpec {
-    fn from(mut spec: Spec) -> Self {
+impl TryFrom<Spec> for v9::instance_spec::InstanceSpec {
+    type Error = LegacyApiSpecError;
+
+    fn try_from(mut spec: Spec) -> Result<Self, Self::Error> {
         let (v6_spec, cpus, topo) = {
             // v9 adds a CpuTopology field to the instance's Board and expands
             // the max number of vCPUs. Remove the topology, use a smaller vCPU
@@ -43,15 +47,7 @@ impl From<Spec> for v9::instance_spec::InstanceSpec {
                 std::mem::replace(&mut spec.board.cpus, V1_PLACEHOLDER_CPUS);
             let topo =
                 std::mem::replace(&mut spec.board.topology, placeholder_topo);
-            let v6_spec: v6::instance_spec::InstanceSpec =
-                spec.try_into().unwrap_or_else(|e| {
-                    unreachable!(
-                        "Converting to Spec without v9 bits to v6 failed: {e} \
-                     This is currently impossible. When spec to \
-                     v9::instance_spec::InstanceSpec becomes fallible, \
-                     this should `?`."
-                    );
-                });
+            let v6_spec: v6::instance_spec::InstanceSpec = spec.try_into()?;
             (v6_spec, cpus, topo)
         };
 
@@ -59,7 +55,7 @@ impl From<Spec> for v9::instance_spec::InstanceSpec {
         spec.board.cpus = cpus;
         spec.board.cpu_topology = topo.as_spec();
 
-        spec
+        Ok(spec)
     }
 }
 
@@ -69,7 +65,10 @@ impl From<Spec> for v9::instance_spec::InstanceSpec {
 pub(crate) fn v9_to_spec_builder(
     value: v9::instance_spec::InstanceSpec,
 ) -> Result<SpecBuilder, ApiSpecError> {
-    api_spec_latest::latest_to_spec_builder(value)
+    // Converting v9 to v10 is lossless, so just do that and piggyback on the
+    // latest `InstanceSpec->SpecBuilder`.
+    let v10_spec: v10::instance_spec::InstanceSpec = value.into();
+    api_spec_latest::latest_to_spec_builder(v10_spec)
 }
 
 pub(crate) fn amend(
@@ -109,7 +108,7 @@ mod test {
                 cpus: 4,
                 memory_mb: 512,
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-                guest_hv_interface: GuestHypervisorInterface::Bhyve,
+                guest_hv_interface: GuestHypervisorInterface::default(),
                 // Providing *any* CPUID settings keeps Propolis from querying
                 // bhyve for defaults to use instead, which requires .. byhve
                 // *and* VMM access. Provide a (useless) empty CPUID set so this
@@ -136,7 +135,8 @@ mod test {
                 .unwrap()
                 .finish();
 
-        let v9_spec = v9::instance_spec::InstanceSpec::from(spec.clone());
+        let v9_spec =
+            v9::instance_spec::InstanceSpec::try_from(spec.clone()).unwrap();
         assert_eq!(v9_spec.board.cpu_topology, test_topo);
 
         let v6_res = v6::instance_spec::InstanceSpec::try_from(spec.clone());
@@ -150,7 +150,7 @@ mod test {
                 cpus: 4,
                 memory_mb: 512,
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-                guest_hv_interface: GuestHypervisorInterface::Bhyve,
+                guest_hv_interface: GuestHypervisorInterface::default(),
                 // Providing *any* CPUID settings keeps Propolis from querying
                 // bhyve for defaults to use instead, which requires .. byhve
                 // *and* VMM access. Provide a (useless) empty CPUID set so this
@@ -177,7 +177,8 @@ mod test {
                 .unwrap()
                 .finish();
 
-        let v9_spec = v9::instance_spec::InstanceSpec::from(spec.clone());
+        let v9_spec =
+            v9::instance_spec::InstanceSpec::try_from(spec.clone()).unwrap();
         assert_eq!(v9_spec.board.cpu_topology, test_topo);
 
         let v6_spec = v6::instance_spec::InstanceSpec::try_from(spec.clone())
@@ -193,7 +194,7 @@ mod test {
                 cpus: 512,
                 memory_mb: 512,
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-                guest_hv_interface: GuestHypervisorInterface::Bhyve,
+                guest_hv_interface: GuestHypervisorInterface::default(),
                 // Providing *any* CPUID settings keeps Propolis from querying
                 // bhyve for defaults to use instead, which requires .. byhve
                 // *and* VMM access. Provide a (useless) empty CPUID set so this
@@ -220,7 +221,8 @@ mod test {
                 .unwrap()
                 .finish();
 
-        let v9_spec = v9::instance_spec::InstanceSpec::from(spec.clone());
+        let v9_spec =
+            v9::instance_spec::InstanceSpec::try_from(spec.clone()).unwrap();
         assert_eq!(v9_spec.board.cpu_topology, test_topo);
 
         let v6_res = v6::instance_spec::InstanceSpec::try_from(spec.clone());
