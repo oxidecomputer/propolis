@@ -433,6 +433,8 @@ impl super::Enlightenment for HyperV {
         add_to_set(CpuidIdent::leaf(0x4000_0004), HYPERV_LEAF_4_VALUES);
         add_to_set(CpuidIdent::leaf(0x4000_0005), HYPERV_LEAF_5_VALUES);
 
+        let mut max_hv_leaf = 0x4000_0005;
+
         let mut leaf_82_eax = HyperVLeaf82Eax::default();
         if self.features.extended_ioapic_rte {
             leaf_82_eax |= HyperVLeaf82Eax::EXTENDED_IOAPIC_RTE;
@@ -443,10 +445,14 @@ impl super::Enlightenment for HyperV {
                 HYPERV_VIRT_STACK_INTERFACE_LEAF,
                 HYPERV_VIRT_STACK_INTERFACE_LEAF_VALUES,
             );
+            max_hv_leaf =
+                max_hv_leaf.max(HYPERV_VIRT_STACK_INTERFACE_LEAF.leaf);
             add_to_set(
                 HYPERV_VIRT_STACK_PROPERTIES_LEAF,
                 CpuidValues { eax: leaf_82_eax.bits(), ..Default::default() },
             );
+            max_hv_leaf =
+                max_hv_leaf.max(HYPERV_VIRT_STACK_PROPERTIES_LEAF.leaf);
         }
 
         // Set the maximum available CPUID leaf to the smallest value required
@@ -463,7 +469,7 @@ impl super::Enlightenment for HyperV {
         // required by the features enabled in this enlightenment stack.
         add_to_set(
             CpuidIdent::leaf(0x4000_0000),
-            bits::hyperv_leaf_0_values(0x4000_0005),
+            bits::hyperv_leaf_0_values(max_hv_leaf),
         );
 
         super::add_cpuid(cpuid, to_add)

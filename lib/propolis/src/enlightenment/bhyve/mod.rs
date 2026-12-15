@@ -4,7 +4,7 @@
 
 //! Provides a bhyve-compatible guest-hypervisor interface.
 //!
-//! This interface indentifies itself as a bhyve hypervisor in CPUID leaf
+//! This interface identifies itself as a bhyve hypervisor in CPUID leaf
 //! 0x4000_0000 and optional enlightenments.
 
 use std::sync::Arc;

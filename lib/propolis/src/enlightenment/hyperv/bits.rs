@@ -99,7 +99,7 @@ pub(super) const HYPERV_LEAF_5_VALUES: CpuidValues =
     CpuidValues { eax: 0, ebx: 0, ecx: 0, edx: 0 };
 
 /// Hyper-V leaf 0x4000_0081 is undocumented in the TLFS but referenced
-/// publicy in various open-source, Hyper-V-aware guests like Linux.
+/// publicly in various open-source, Hyper-V-aware guests like Linux.
 /// Like 0x4000_0001, it returns an interface identifier ("VS#1") in eax
 /// and indicates the presence of leaf 0x4000_0082.
 pub(super) const HYPERV_VIRT_STACK_INTERFACE_LEAF: CpuidIdent =

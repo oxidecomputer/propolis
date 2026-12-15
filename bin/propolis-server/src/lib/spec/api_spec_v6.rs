@@ -88,9 +88,6 @@ pub(crate) fn v6_to_spec_builder(
     Ok(api_spec_v9::v9_to_spec_builder(v9_spec)?)
 }
 
-// pub(crate) as later versions (v9, v10) still use
-// `v6::instance_spec::Component`, so this conversion is applicable in those
-// modules as well.
 pub(crate) fn amend_component(
     id: &SpecKey,
     to_amend: &mut v6::instance_spec::Component,
