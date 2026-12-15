@@ -911,8 +911,7 @@ struct SmbiosParams {
     memory_size: usize,
     rom_size: usize,
     rom_version: String,
-    core_count: u16,
-    thread_count: u16,
+    packages: Vec<propolis::topology::Package>,
     hardware_thread: bool,
     cpuid_ident: Option<CpuidValues>,
     cpuid_procname: Option<[CpuidValues; 3]>,
@@ -954,7 +953,7 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
     };
 
     let vendor = CpuidVendor::try_from(cpuid_vendor);
-    let proc_manufacturer = match vendor {
+    let proc_manufacturer: smbios::SmbString = match vendor {
         Ok(CpuidVendor::Intel) => "Intel",
         Ok(CpuidVendor::Amd) => "Advanced Micro Devices, Inc.",
         _ => "",
@@ -986,31 +985,36 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         .and_then(|e| cpuid::parse_brand_string(e).ok())
         .unwrap_or("".to_string());
 
-    let core_count = params.core_count;
-    let thread_count = params.thread_count;
-
-    let mut smb_type4 = smbios::table::Type4 {
-        proc_type: type4::ProcType::Central,
-        proc_family,
-        proc_manufacturer,
-        proc_id,
-        proc_version: proc_version.as_str().try_into().unwrap_or_default(),
-        status: type4::ProcStatus::Enabled,
-        // "Processor Upgrade" of 2 means "Unknown" as in "Unknown upgrade
-        // method". This is somewhat more appropriate than any other value,
-        // which all suggest a socket is involved.
-        proc_upgrade: 0x2,
-        core_count,
-        core_enabled: core_count,
-        thread_count,
-        proc_characteristics: type4::Characteristics::IS_64_BIT
-            | type4::Characteristics::MULTI_CORE,
-        ..Default::default()
-    };
-
+    let proc_version: smbios::SmbString =
+        proc_version.as_str().try_into().unwrap_or_default();
+    let mut proc_characteristics =
+        type4::Characteristics::IS_64_BIT | type4::Characteristics::MULTI_CORE;
     if params.hardware_thread {
-        smb_type4.proc_characteristics |=
-            type4::Characteristics::HARDWARE_THREAD;
+        proc_characteristics |= type4::Characteristics::HARDWARE_THREAD;
+    }
+
+    // One Type 4 table per package.
+    let mut smb_type4s = Vec::new();
+    for package in &params.packages {
+        let core_count = package.num_cores;
+        let thread_count = package.num_vcpus;
+        smb_type4s.push(smbios::table::Type4 {
+            proc_type: type4::ProcType::Central,
+            proc_family,
+            proc_manufacturer: proc_manufacturer.clone(),
+            proc_id,
+            proc_version: proc_version.clone(),
+            status: type4::ProcStatus::Enabled,
+            // "Processor Upgrade" of 2 means "Unknown" as in "Unknown upgrade
+            // method". This is somewhat more appropriate than any other
+            // value, which all suggest a socket is involved.
+            proc_upgrade: 0x2,
+            core_count,
+            core_enabled: core_count,
+            thread_count,
+            proc_characteristics,
+            ..Default::default()
+        });
     }
 
     let mut smb_type16 = smbios::table::Type16 {
@@ -1038,7 +1042,14 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
     let mut smb_tables = smbios::Tables::new(0x7f00.into());
     smb_tables.add(0x0000.into(), &smb_type0).unwrap();
     smb_tables.add(0x0100.into(), &smb_type1).unwrap();
-    smb_tables.add(0x0300.into(), &smb_type4).unwrap();
+    for (i, smb_type4) in smb_type4s.iter().enumerate() {
+        // Handles 0x0300..0x0400 are reserved for the Type 4 tables.
+        let handle = u16::try_from(0x0300 + i)
+            .ok()
+            .filter(|handle| *handle < 0x0400)
+            .context("more sockets than SMBIOS Type 4 handles")?;
+        smb_tables.add(handle.into(), smb_type4).unwrap();
+    }
     smb_tables.add(phys_mem_array_handle, &smb_type16).unwrap();
     smb_tables.add(0x1700.into(), &smb_type17).unwrap();
     smb_tables.add(0x3200.into(), &smb_type32).unwrap();
@@ -1575,8 +1586,7 @@ fn setup_instance(
                 .bootrom_version
                 .clone()
                 .unwrap_or_else(|| "v0.0.1-alpha 1".to_string()),
-            core_count: machine.apic_id_layout().num_cores(),
-            thread_count: machine.apic_id_layout().threads_per_package(),
+            packages: machine.apic_id_layout().packages(),
             hardware_thread: machine.apic_id_layout().has_smt(),
             cpuid_ident,
             cpuid_procname,

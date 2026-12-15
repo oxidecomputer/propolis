@@ -41,6 +41,8 @@ pub enum LayoutError {
     MissingBsp,
     #[error("APIC ID {0} appears more than once")]
     Duplicate(VcpuId),
+    #[error("APIC IDs cannot be split into {0} packages")]
+    PackageCount(NonZeroU16),
 }
 
 /// The APIC IDs of a VM's vCPUs and how guests should decompose them.
@@ -50,12 +52,12 @@ pub enum LayoutError {
 /// core, the low `l3_shift` bits a vCPU within an L3 cache domain, and the low
 /// `package_shift` bits a vCPU within a package. Each shift is cumulative from
 /// bit 0 (`smt_shift <= l3_shift <= package_shift`), same as SHIFT_COUNT in
-/// CPUID leaf 0Bh.
+/// CPUID leaf 0Bh. The bits above `package_shift` number the package.
 ///
 /// The IDs may be sparse: a layout can leave holes, for example to give
-/// each L3 domain the same (power-of-two aligned) range of IDs while
-/// populating only some of them, as hardware does. The counts reported to
-/// guests account for this (see [`Self::threads_per_l3`] and
+/// each L3 domain or package the same (power-of-two aligned) range of IDs
+/// while populating only some of them, as hardware does. The counts reported
+/// to guests account for this (see [`Self::threads_per_l3`] and
 /// [`Self::threads_per_package`]).
 ///
 /// Cache sharing is configured separately from the IDs, with
@@ -69,7 +71,19 @@ pub struct ApicIdLayout {
     l3_shift: u32,
     package_shift: u32,
     threads_per_l3: u32,
+    threads_per_package: u32,
     threads_per_l1l2: u32,
+}
+
+/// One package of an [`ApicIdLayout`]. See [`ApicIdLayout::packages`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Package {
+    /// The package (socket) number: an APIC ID's bits above the package shift.
+    pub index: u32,
+    /// The number of cores with at least one vCPU populated.
+    pub num_cores: u16,
+    /// The number of vCPUs populated.
+    pub num_vcpus: u16,
 }
 
 fn bits_for(n: u32) -> u32 {
@@ -88,10 +102,30 @@ impl ApicIdLayout {
     ///   in one core. A core may have only one of its threads populated.
     ///
     /// The package covers the whole span of IDs, i.e. its shift is the minimum
-    /// needed to address the largest ID.
+    /// needed to address the largest ID. Use [`Self::from_ids_multi`] to
+    /// create a multi-package layout.
     pub fn from_ids(
         ids: impl IntoIterator<Item = impl Into<VcpuId>>,
         smt: Smt,
+    ) -> Result<Self, LayoutError> {
+        Self::from_ids_multi(ids, smt, NonZeroU16::MIN)
+    }
+
+    /// Create a layout from the given APIC IDs.
+    ///
+    /// * `ids`: the APIC IDs for whose layout to return.
+    /// * `smt`: whether pairs of IDs differing only in bit 0 are SMT siblings
+    ///   in one core. A core may have only one of its threads populated.
+    /// * `packages`: how many packages to split the IDs into. A package is a
+    ///   power-of-two range of IDs no smaller than a core and the smallest one
+    ///   that groups the IDs into exactly `packages` packages is used. One
+    ///   package always spans all the IDs. Contiguous IDs can only form
+    ///   power-of-two packages (and so split unevenly otherwise, which
+    ///   [`Self::packages`] shows), while gaps allow other sizes.
+    pub fn from_ids_multi(
+        ids: impl IntoIterator<Item = impl Into<VcpuId>>,
+        smt: Smt,
+        packages: NonZeroU16,
     ) -> Result<Self, LayoutError> {
         let mut set = BTreeSet::new();
         for id in ids {
@@ -107,7 +141,16 @@ impl ApicIdLayout {
         }
 
         let smt_shift = smt.shift();
-        let package_shift = bits_for(max_id.apic_id()).max(smt_shift);
+        // One package spanning all the IDs is the widest useful shift. The
+        // number of packages only falls as the shift grows, so the first
+        // shift to hit the requested count is the smallest.
+        let widest = bits_for(max_id.apic_id()).max(smt_shift);
+        let package_shift = (smt_shift..=widest)
+            .find(|&shift| {
+                let count = ids.iter().map(|id| id.apic_id() >> shift).dedup();
+                count.count() == usize::from(packages.get())
+            })
+            .ok_or(LayoutError::PackageCount(packages))?;
 
         Ok(Self {
             ids,
@@ -115,9 +158,10 @@ impl ApicIdLayout {
             l3_shift: package_shift,
             package_shift,
             threads_per_l3: 0,
+            threads_per_package: 0,
             threads_per_l1l2: 1 << smt_shift,
         }
-        .with_l3_shift(package_shift))
+        .with_package_shift(package_shift))
     }
 
     /// Caps the number of vCPUs sharing an L3 cache. The L3 domain is the
@@ -140,6 +184,21 @@ impl ApicIdLayout {
         Self { threads_per_l1l2: u32::from(vcpus.get()), ..self }
     }
 
+    fn with_package_shift(mut self, package_shift: u32) -> Self {
+        self.package_shift = package_shift;
+        // Unlike L3 domains, guests get the package shift directly (leaf B.1
+        // EAX, Ext8 ApicIdSize) rather than deriving it from a count, so the
+        // reported count is the population.
+        self.threads_per_package = self
+            .packages()
+            .iter()
+            .map(|package| u32::from(package.num_vcpus))
+            .max()
+            .expect("layout is not empty");
+        let l3_shift = self.l3_shift.min(package_shift);
+        self.with_l3_shift(l3_shift)
+    }
+
     fn with_l3_shift(mut self, l3_shift: u32) -> Self {
         self.l3_shift = l3_shift;
         // Guests map a given ID to its L3 domain by shifting off `⌈log2(N)⌉`
@@ -160,7 +219,7 @@ impl ApicIdLayout {
     /// A single-package layout of APIC IDs `0..count`. See [`Self::from_ids`].
     pub fn contiguous(count: NonZeroU16, smt: Smt) -> Self {
         Self::from_ids(0..count.get(), smt)
-            .expect("contiguous IDs from 0 are a valid layout")
+            .expect("contiguous IDs from 0 are a valid single-package layout")
     }
 
     /// APIC ID layout for a single vCPU without SMT.
@@ -207,11 +266,40 @@ impl ApicIdLayout {
         self.smt.shift()
     }
 
-    /// The number of cores with at least one vCPU populated.
+    /// The number of cores with at least one vCPU populated, across all
+    /// packages.
     pub fn num_cores(&self) -> u16 {
         let shift = self.smt_shift();
         let cores = self.ids.iter().map(|id| id.apic_id() >> shift).dedup();
         u16::try_from(cores.count()).expect("core count fits in u16")
+    }
+
+    /// The number of packages with at least one vCPU populated.
+    pub fn num_packages(&self) -> u16 {
+        u16::try_from(self.packages().len()).expect("package count fits")
+    }
+
+    /// The packages with at least one vCPU populated, in ascending order.
+    pub fn packages(&self) -> Vec<Package> {
+        let smt_shift = self.smt_shift();
+        let package_shift = self.package_shift;
+        self.ids
+            .iter()
+            .map(|id| id.apic_id())
+            .chunk_by(|id| id >> package_shift)
+            .into_iter()
+            .map(|(index, ids)| {
+                let ids: Vec<u32> = ids.collect();
+                let cores = ids.iter().map(|id| id >> smt_shift).dedup();
+                Package {
+                    index,
+                    num_cores: u16::try_from(cores.count())
+                        .expect("core count fits in u16"),
+                    num_vcpus: u16::try_from(ids.len())
+                        .expect("vCPU count fits in u16"),
+                }
+            })
+            .collect()
     }
 
     /// Bits of an APIC ID that select a vCPU within its L3 cache domain.
@@ -259,41 +347,215 @@ impl ApicIdLayout {
         self.threads_per_l3
     }
 
-    /// The number of vCPUs in a package.
+    /// The number of vCPUs to report per package: the population of the most
+    /// populated package.
     pub fn threads_per_package(&self) -> u16 {
-        // XXX: layouts are currently always a single package
-        u16::try_from(self.ids.len()).expect("vCPU count fits in u16")
+        u16::try_from(self.threads_per_package).expect("fits in u16")
     }
 }
 
 impl fmt::Debug for ApicIdLayout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        struct ApicIds<'a>(&'a BTreeSet<VcpuId>);
-        impl fmt::Debug for ApicIds<'_> {
+        use fmt::Write;
+
+        fn write_ids(
+            f: &mut fmt::Formatter<'_>,
+            ids: impl Iterator<Item = VcpuId>,
+        ) -> fmt::Result {
+            let runs =
+                ids.enumerate().chunk_by(|&(i, id)| id.apic_id() as usize - i);
+            for (i, (_, mut run)) in runs.into_iter().enumerate() {
+                let sep = if i == 0 { "" } else { "," };
+                let (_, start) = run.next().unwrap();
+                match run.last() {
+                    None => write!(f, "{sep}{start}")?,
+                    Some((_, end)) => write!(f, "{sep}{start}-{end}")?,
+                }
+            }
+            Ok(())
+        }
+
+        /// The IDs of each package, e.g. `[0-11;16-27]`.
+        struct Packages<'a>(&'a ApicIdLayout);
+        impl fmt::Debug for Packages<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                let runs = self
-                    .0
+                let layout = self.0;
+                let shift = layout.package_shift;
+                let packages = layout
+                    .ids
                     .iter()
                     .copied()
-                    .enumerate()
-                    .chunk_by(|&(i, id)| id.apic_id() as usize - i);
-                for (i, (_, mut run)) in runs.into_iter().enumerate() {
-                    let sep = if i == 0 { "" } else { "," };
-                    let (_, start) = run.next().unwrap();
-                    match run.last() {
-                        None => write!(f, "{sep}{start}")?,
-                        Some((_, end)) => write!(f, "{sep}{start}-{end}")?,
+                    .chunk_by(|id| id.apic_id() >> shift);
+                f.write_char('[')?;
+                for (i, (_, ids)) in packages.into_iter().enumerate() {
+                    if i != 0 {
+                        f.write_char(';')?;
                     }
+                    write_ids(f, ids)?;
                 }
+                f.write_char(']')?;
                 Ok(())
             }
         }
 
         f.debug_struct("ApicIdLayout")
-            .field("ids", &ApicIds(&self.ids))
+            .field("packages", &Packages(self))
             .field("smt", &self.smt)
             .field("l3_shift", &self.l3_shift)
             .field("package_shift", &self.package_shift)
+            .field("threads_per_l3", &self.threads_per_l3)
+            .field("threads_per_package", &self.threads_per_package)
+            .field("threads_per_l1l2", &self.threads_per_l1l2)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn nz(n: u16) -> NonZeroU16 {
+        NonZeroU16::new(n).unwrap()
+    }
+
+    #[test]
+    fn contiguity() {
+        assert!(ApicIdLayout::single_vcpu().is_contiguous());
+        assert!(ApicIdLayout::contiguous(nz(7), Smt::Enabled).is_contiguous());
+        assert!(ApicIdLayout::from_ids([0u16, 1, 2], Smt::Disabled)
+            .unwrap()
+            .is_contiguous());
+        assert!(!ApicIdLayout::from_ids([0u16, 1, 3], Smt::Disabled)
+            .unwrap()
+            .is_contiguous());
+    }
+
+    #[test]
+    fn single_package() {
+        let layout = ApicIdLayout::contiguous(nz(24), Smt::Enabled)
+            .with_max_vcpus_sharing_l3(nz(16));
+        assert_eq!(layout.package_shift(), 5);
+        assert_eq!(layout.num_packages(), 1);
+        assert_eq!(layout.threads_per_package(), 24);
+        assert_eq!(layout.threads_per_l3(), 16);
+        assert_eq!(
+            layout.packages(),
+            [Package { index: 0, num_cores: 12, num_vcpus: 24 }]
+        );
+
+        // One package always spans everything, however sparse.
+        let layout =
+            ApicIdLayout::from_ids([0u16, 1, 254, 255, 256, 257], Smt::Enabled)
+                .unwrap();
+        assert_eq!(layout.package_shift(), 9);
+        assert_eq!(layout.threads_per_package(), 6);
+        assert_eq!(
+            layout.packages(),
+            [Package { index: 0, num_cores: 3, num_vcpus: 6 }]
+        );
+    }
+
+    #[test]
+    fn contiguous_packages() {
+        // 32 vCPUs as two sockets of 16, each with two 8-vCPU L3s.
+        let layout =
+            ApicIdLayout::from_ids_multi(0u16..32, Smt::Enabled, nz(2))
+                .unwrap()
+                .with_max_vcpus_sharing_l3(nz(8));
+        assert_eq!(layout.smt_shift(), 1);
+        assert_eq!(layout.l3_shift(), 3);
+        assert_eq!(layout.package_shift(), 4);
+        assert_eq!(layout.num_packages(), 2);
+        assert_eq!(layout.num_cores(), 16);
+        assert_eq!(layout.threads_per_package(), 16);
+        assert_eq!(layout.threads_per_l3(), 8);
+        assert_eq!(
+            layout.packages(),
+            [
+                Package { index: 0, num_cores: 8, num_vcpus: 16 },
+                Package { index: 1, num_cores: 8, num_vcpus: 16 },
+            ]
+        );
+
+        // Contiguous IDs only form power-of-two packages, so 24 as two
+        // packages splits unevenly.
+        let layout =
+            ApicIdLayout::from_ids_multi(0u16..24, Smt::Enabled, nz(2))
+                .unwrap();
+        assert_eq!(layout.package_shift(), 4);
+        assert_eq!(layout.threads_per_package(), 16);
+        assert_eq!(
+            layout.packages().iter().map(|p| p.num_vcpus).collect::<Vec<_>>(),
+            [16, 8]
+        );
+    }
+
+    #[test]
+    fn package_bounds() {
+        // The L3 cap is clamped to the package.
+        let layout =
+            ApicIdLayout::from_ids_multi(0u16..32, Smt::Enabled, nz(4))
+                .unwrap()
+                .with_max_vcpus_sharing_l3(nz(32));
+        assert_eq!(layout.package_shift(), 3);
+        assert_eq!(layout.l3_shift(), 3);
+        assert_eq!(layout.threads_per_l3(), 8);
+        assert_eq!(layout.num_packages(), 4);
+
+        // A package is never smaller than a core, so SMT siblings can't be
+        // split across packages.
+        assert_eq!(
+            ApicIdLayout::from_ids_multi(0u16..4, Smt::Enabled, nz(4))
+                .unwrap_err(),
+            LayoutError::PackageCount(nz(4))
+        );
+        let layout =
+            ApicIdLayout::from_ids_multi(0u16..4, Smt::Enabled, nz(2)).unwrap();
+        assert_eq!(layout.package_shift(), 1);
+        assert_eq!(layout.num_packages(), 2);
+    }
+
+    #[test]
+    fn sparse_packages() {
+        // 0-11 and 16-27 as two packages of 12.
+        let ids = (0u16..12).chain(16..28);
+        let layout =
+            ApicIdLayout::from_ids_multi(ids.clone(), Smt::Enabled, nz(2))
+                .unwrap();
+        assert_eq!(layout.package_shift(), 4);
+        assert_eq!(layout.threads_per_package(), 12);
+        assert_eq!(layout.threads_per_l3(), 12);
+        assert_eq!(
+            layout.packages(),
+            [
+                Package { index: 0, num_cores: 6, num_vcpus: 12 },
+                Package { index: 1, num_cores: 6, num_vcpus: 12 },
+            ]
+        );
+        assert_eq!(
+            ApicIdLayout::from_ids_multi(ids, Smt::Enabled, nz(3)).unwrap_err(),
+            LayoutError::PackageCount(nz(3))
+        );
+
+        // Unevenly populated packages report the largest population (while
+        // L3 reports the extent), and a lone thread after a hole is its own
+        // core.
+        let layout = ApicIdLayout::from_ids_multi(
+            [0u16, 3, 4, 5, 8],
+            Smt::Enabled,
+            nz(2),
+        )
+        .unwrap();
+        assert_eq!(layout.package_shift(), 3);
+        assert_eq!(layout.threads_per_package(), 4);
+        assert_eq!(layout.threads_per_l3(), 6);
+        assert_eq!(
+            layout.packages(),
+            [
+                Package { index: 0, num_cores: 3, num_vcpus: 4 },
+                Package { index: 1, num_cores: 1, num_vcpus: 1 },
+            ]
+        );
+        assert_eq!(layout.num_cores(), 4);
     }
 }

@@ -285,13 +285,15 @@ fn cpuid_topology_snapshot() {
         if large {
             write_case(&mut out, profile, name, 300, v9_no_smt);
         }
-        write_case(
-            &mut out,
-            profile,
-            "zen3_zen5, sockets=2",
-            12,
-            v9_two_sockets,
-        );
+        for cpus in [12, 16] {
+            write_case(
+                &mut out,
+                profile,
+                "zen3_zen5, sockets=2",
+                cpus,
+                v9_two_sockets,
+            );
+        }
     }
 
     expectorate::assert_contents(
