@@ -484,6 +484,7 @@ mod test {
         assert_header::<Type32>(data_raw, 32);
     }
 
+    #[track_caller]
     fn assert_header<T>(data: &[u8], stype: u8) {
         let length = size_of::<T>();
         assert_eq!(
