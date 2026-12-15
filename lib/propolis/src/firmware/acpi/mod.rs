@@ -63,7 +63,7 @@ pub enum AcpiVariant {
 
 /// Returns `true` if the list of vCPU IDs contains a value that requires the
 /// use of x2APIC.
-pub fn has_x2apic(ids: &[u32]) -> bool {
+pub fn requires_x2apic(ids: &[u32]) -> bool {
     ids.iter().any(|i| *i >= 0xff_u32)
 }
 

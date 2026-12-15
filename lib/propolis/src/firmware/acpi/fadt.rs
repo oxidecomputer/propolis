@@ -78,9 +78,6 @@ pub struct FadtConfig {
 /// The FADT table stores fixed hardware ACPI information.
 ///
 /// ACPI rev. 6.6 section 5.2.9 "Fixed ACPI Description Table (FADT)"
-///
-/// The FADT revision must be consistent with the MADT revision. Refer to
-/// [super::madt::Madt] for more information.
 pub struct Fadt {
     config: FadtConfig,
 }
@@ -88,6 +85,18 @@ pub struct Fadt {
 impl Fadt {
     pub fn new(config: FadtConfig) -> Self {
         Self { config }
+    }
+
+    /// The table revision to use.
+    ///
+    /// The FADT revision must be consistent with the MADT revision. Refer to
+    /// [super::madt::Madt::revision] for more information.
+    fn revision(&self) -> u8 {
+        if self.config.x2apic {
+            4
+        } else {
+            3
+        }
     }
 }
 
@@ -102,18 +111,21 @@ impl Aml for Fadt {
     /// fwts reports 1 high failure for this table:
     ///   - fadt: FADT X_GPE0_BLK Access width 0x00 but it should be 1 (byte access).
     fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
-        let rev = if self.config.x2apic { 4 } else { 3 };
-        let mut fadt =
-            FADTBuilder::new(rev, *OEM_ID, *OEM_TABLE_ID, OEM_REVISION)
-                .firmware_ctrl_32(self.config.fwctrl_addr)
-                .dsdt_32(self.config.dsdt_addr)
-                .dsdt_64(self.config.x_dsdt_addr)
-                .flag(Flags::Wbinvd)
-                .flag(Flags::ProcC1)
-                .flag(Flags::SlpButton)
-                .flag(Flags::RtcS4)
-                .flag(Flags::TmrValExt)
-                .flag(Flags::ResetRegSup);
+        let mut fadt = FADTBuilder::new(
+            self.revision(),
+            *OEM_ID,
+            *OEM_TABLE_ID,
+            OEM_REVISION,
+        )
+        .firmware_ctrl_32(self.config.fwctrl_addr)
+        .dsdt_32(self.config.dsdt_addr)
+        .dsdt_64(self.config.x_dsdt_addr)
+        .flag(Flags::Wbinvd)
+        .flag(Flags::ProcC1)
+        .flag(Flags::SlpButton)
+        .flag(Flags::RtcS4)
+        .flag(Flags::TmrValExt)
+        .flag(Flags::ResetRegSup);
 
         fadt.sci_int = (i440fx::SCI_IRQ as u16).into();
         if self.config.acpi_variant == AcpiVariant::V0 {

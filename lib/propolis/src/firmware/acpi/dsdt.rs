@@ -38,7 +38,7 @@ use std::cell::RefCell;
 
 use super::aml::{devids, methods, names, paths, *};
 use super::{
-    has_x2apic, AcpiVariant, GPE0_BLK_ADDR, GPE0_BLK_LEN, IO_APIC_ADDR,
+    requires_x2apic, AcpiVariant, GPE0_BLK_ADDR, GPE0_BLK_LEN, IO_APIC_ADDR,
     IO_APIC_LEN, LOCAL_APIC_ADDR, LOCAL_APIC_LEN, PCI_LINK_IRQS,
 };
 use crate::common::DeviceMetadataMap;
@@ -1132,7 +1132,7 @@ struct Processors<'a> {
 }
 impl<'a> Aml for Processors<'a> {
     fn to_aml_bytes(&self, sink: &mut dyn AmlSink) {
-        if !has_x2apic(&self.dsdt.config.vcpu_ids) {
+        if !requires_x2apic(&self.dsdt.config.vcpu_ids) {
             // Only generate processor devices if x2APIC support is necessary
             // to keep the original tables the same.
             return;
