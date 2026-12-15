@@ -668,6 +668,7 @@ pub mod type4 {
     #[cfg(test)]
     mod test {
         use super::*;
+        use std::mem::offset_of;
 
         enum_serde_roundtrip_tests! {
             fn proc_status_serde_roundtrip(ProcStatus) {}
@@ -681,6 +682,9 @@ pub mod type4 {
 
         #[test]
         fn cpu_count_v2_7() {
+            // See Table 21 in section 7.5 of DSP0134 for details.
+            const TYPE4_V2_7_TABLE_LENGTH: u8 = 0x2a;
+
             let table = Type4 {
                 core_count: 4,
                 core_enabled: 2,
@@ -689,14 +693,29 @@ pub mod type4 {
             };
             let data = table.render(0x0300.into());
             assert_eq!(table.min_version(), SmbiosVersion::V2_7);
-            assert_eq!(data[0x01], 0x2a); // Table length.
-            assert_eq!(data[0x23] as u16, table.core_count);
-            assert_eq!(data[0x24] as u16, table.core_enabled);
-            assert_eq!(data[0x25] as u16, table.thread_count);
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, header.length)],
+                TYPE4_V2_7_TABLE_LENGTH
+            );
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, core_count)] as u16,
+                table.core_count
+            );
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, core_enabled)] as u16,
+                table.core_enabled
+            );
+            assert_eq!(
+                data[offset_of!(bits::Type4V2_7, thread_count)] as u16,
+                table.thread_count
+            );
         }
 
         #[test]
         fn cpu_count_v3_0() {
+            // See Table 21 in section 7.5 of DSP0134 for details.
+            const TYPE4_V3_0_TABLE_LENGTH: u8 = 0x30;
+
             let table = Type4 {
                 core_count: 300,
                 core_enabled: 256,
@@ -705,13 +724,28 @@ pub mod type4 {
             };
             let data = table.render(0x0300.into());
             assert_eq!(table.min_version(), SmbiosVersion::V3_0);
-            assert_eq!(data[0x01], 0x30); // Table length.
-            assert_eq!(data[0x23], 0xff);
-            assert_eq!(data[0x24], 0xff);
-            assert_eq!(data[0x25], 0xff);
-            assert_eq!(read_u16(&data, 0x2a), table.core_count);
-            assert_eq!(read_u16(&data, 0x2c), table.core_enabled);
-            assert_eq!(read_u16(&data, 0x2e), table.thread_count);
+            assert_eq!(
+                data[offset_of!(bits::Type4V3_0, header.length)],
+                TYPE4_V3_0_TABLE_LENGTH
+            );
+
+            // u8 CPU values saturate.
+            assert_eq!(data[offset_of!(bits::Type4V3_0, core_count)], 0xff,);
+            assert_eq!(data[offset_of!(bits::Type4V3_0, core_enabled)], 0xff,);
+            assert_eq!(data[offset_of!(bits::Type4V3_0, thread_count)], 0xff,);
+            // u16 CPU values same as input.
+            assert_eq!(
+                read_u16(&data, offset_of!(bits::Type4V3_0, core_count2)),
+                table.core_count
+            );
+            assert_eq!(
+                read_u16(&data, offset_of!(bits::Type4V3_0, core_enabled2)),
+                table.core_enabled
+            );
+            assert_eq!(
+                read_u16(&data, offset_of!(bits::Type4V3_0, thread_count2)),
+                table.thread_count
+            );
         }
 
         fn read_u16(data: &[u8], offset: usize) -> u16 {

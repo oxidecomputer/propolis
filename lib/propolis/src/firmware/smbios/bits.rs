@@ -66,8 +66,11 @@ impl EntryPoint32 {
         }
     }
     pub(crate) fn update_cksums(&mut self) {
+        let intermed_anchor_offset =
+            std::mem::offset_of!(EntryPoint32, intermed_anchor);
         self.intermed_checksum = 0;
-        self.intermed_checksum = checksum(&self.to_raw_bytes()[0x10..]);
+        self.intermed_checksum =
+            checksum(&self.to_raw_bytes()[intermed_anchor_offset..]);
 
         self.ep_checksum = 0;
         self.ep_checksum = checksum(&self.to_raw_bytes());
