@@ -198,7 +198,7 @@ impl Machine {
 /// ```no_run
 /// use std::num::NonZeroU16;
 ///
-/// use propolis::topology::ApicIdLayout;
+/// use propolis::topology::{ApicIdLayout, Smt};
 /// use propolis::vmm::{Builder, CreateOpts};
 ///
 /// let opts = CreateOpts {
@@ -208,7 +208,7 @@ impl Machine {
 /// let builder = Builder::new("my-machine", opts).unwrap()
 ///     .apic_id_layout(ApicIdLayout::contiguous(
 ///         NonZeroU16::new(4).unwrap(),
-///         true,
+///         Smt::Enabled,
 ///     )).unwrap()
 ///     .add_mem_region(0, 0xc000_0000, "lowmem").unwrap()
 ///     .add_mem_region(0x1_0000_0000, 0xc000_0000, "highmem").unwrap()

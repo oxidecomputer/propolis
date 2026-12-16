@@ -13,6 +13,26 @@ use crate::common::VcpuId;
 
 use itertools::Itertools;
 
+/// Whether a layout's cores have SMT sibling threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Smt {
+    /// Every vCPU is a core of its own.
+    Disabled,
+    /// APIC IDs that differ only in bit 0 are the two threads of one core.
+    /// A core may have one or both of its threads populated.
+    Enabled,
+}
+
+impl Smt {
+    /// Bits of an APIC ID that select a thread within its core.
+    fn shift(self) -> u32 {
+        match self {
+            Smt::Disabled => 0,
+            Smt::Enabled => 1,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum LayoutError {
     #[error("APIC ID layout must contain at least one ID")]
@@ -45,7 +65,7 @@ pub enum LayoutError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApicIdLayout {
     ids: BTreeSet<VcpuId>,
-    smt_shift: u32,
+    smt: Smt,
     l3_shift: u32,
     package_shift: u32,
     threads_per_l3: u32,
@@ -71,7 +91,7 @@ impl ApicIdLayout {
     /// needed to address the largest ID.
     pub fn from_ids(
         ids: impl IntoIterator<Item = impl Into<VcpuId>>,
-        smt: bool,
+        smt: Smt,
     ) -> Result<Self, LayoutError> {
         let mut set = BTreeSet::new();
         for id in ids {
@@ -86,12 +106,12 @@ impl ApicIdLayout {
             return Err(LayoutError::MissingBsp);
         }
 
-        let smt_shift = u32::from(smt);
+        let smt_shift = smt.shift();
         let package_shift = bits_for(max_id.apic_id()).max(smt_shift);
 
         Ok(Self {
             ids,
-            smt_shift,
+            smt,
             l3_shift: package_shift,
             package_shift,
             threads_per_l3: 0,
@@ -105,7 +125,7 @@ impl ApicIdLayout {
     /// the package and no smaller than a core.
     pub fn with_max_vcpus_sharing_l3(self, max: NonZeroU16) -> Self {
         let l3_shift = bits_for(u32::from(max.get()) - 1)
-            .clamp(self.smt_shift, self.package_shift);
+            .clamp(self.smt_shift(), self.package_shift);
         self.with_l3_shift(l3_shift)
     }
 
@@ -138,14 +158,14 @@ impl ApicIdLayout {
     }
 
     /// A single-package layout of APIC IDs `0..count`. See [`Self::from_ids`].
-    pub fn contiguous(count: NonZeroU16, smt: bool) -> Self {
+    pub fn contiguous(count: NonZeroU16, smt: Smt) -> Self {
         Self::from_ids(0..count.get(), smt)
             .expect("contiguous IDs from 0 are a valid layout")
     }
 
     /// APIC ID layout for a single vCPU without SMT.
     pub fn single_vcpu() -> Self {
-        Self::contiguous(NonZeroU16::MIN, false)
+        Self::contiguous(NonZeroU16::MIN, Smt::Disabled)
     }
 
     /// The IDs (and so APIC IDs) of the VM's vCPUs, in ascending order.
@@ -173,13 +193,18 @@ impl ApicIdLayout {
     }
 
     /// Whether the vCPUs are SMT siblings in pairs.
+    pub fn smt(&self) -> Smt {
+        self.smt
+    }
+
+    /// Whether the vCPUs are SMT siblings in pairs.
     pub fn has_smt(&self) -> bool {
-        self.smt_shift > 0
+        self.smt == Smt::Enabled
     }
 
     /// Bits of an APIC ID that select a thread within its core.
     pub fn smt_shift(&self) -> u32 {
-        self.smt_shift
+        self.smt.shift()
     }
 
     /// The number of cores with at least one vCPU populated.
@@ -204,7 +229,7 @@ impl ApicIdLayout {
     /// This is the addressable count, regardless of whether or not every core
     /// has both threads populated.
     pub fn threads_per_core(&self) -> u32 {
-        1 << self.smt_shift
+        1 << self.smt_shift()
     }
 
     /// The number of vCPUs to report as sharing an L1 or L2 cache: the
@@ -226,7 +251,7 @@ impl ApicIdLayout {
 
     /// Addressable core IDs in a package: `2^(package_shift - smt_shift)`.
     pub fn core_ids_per_package(&self) -> u32 {
-        1 << (self.package_shift - self.smt_shift)
+        1 << (self.package_shift - self.smt_shift())
     }
 
     /// The number of vCPUs to report as sharing an L3 cache.
@@ -266,7 +291,7 @@ impl fmt::Debug for ApicIdLayout {
 
         f.debug_struct("ApicIdLayout")
             .field("ids", &ApicIds(&self.ids))
-            .field("smt_shift", &self.smt_shift)
+            .field("smt", &self.smt)
             .field("l3_shift", &self.l3_shift)
             .field("package_shift", &self.package_shift)
             .finish()

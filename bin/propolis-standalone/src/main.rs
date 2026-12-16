@@ -33,7 +33,7 @@ use propolis::hw::qemu::fwcfg;
 use propolis::hw::uart::{LpcUart, LpcUartMetadata};
 use propolis::hw::{ibmpc, qemu};
 use propolis::intr_pins::FuncPin;
-use propolis::topology::ApicIdLayout;
+use propolis::topology::{ApicIdLayout, Smt};
 use propolis::usdt::register_probes;
 use propolis::vcpu::Vcpu;
 use propolis::vmm::{Builder, Machine};
@@ -1180,6 +1180,7 @@ fn setup_instance(
         ),
     };
 
+    let smt = if legacy { Smt::Disabled } else { Smt::Enabled };
     let mut apic_id_layout = match &config.main.vcpu_ids {
         Some(ids) => {
             if ids.len() != usize::from(cpus.get()) {
@@ -1188,10 +1189,10 @@ fn setup_instance(
                     ids.len()
                 );
             }
-            ApicIdLayout::from_ids(ids.iter().copied(), !legacy)
+            ApicIdLayout::from_ids(ids.iter().copied(), smt)
                 .context("invalid vcpu_ids")?
         }
-        None => ApicIdLayout::contiguous(cpus, !legacy),
+        None => ApicIdLayout::contiguous(cpus, smt),
     };
 
     if legacy {

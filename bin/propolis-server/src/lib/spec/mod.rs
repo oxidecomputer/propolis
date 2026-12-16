@@ -65,7 +65,7 @@ use propolis_api_types::instance_spec::components::devices::MigrationFailureInje
 use propolis::common::VcpuId;
 use propolis::cpuid::{SpecializeError, Specializer, TopoKind};
 use propolis::firmware::acpi::AcpiVariant;
-use propolis::topology::ApicIdLayout;
+use propolis::topology::{ApicIdLayout, Smt};
 #[cfg(feature = "falcon")]
 use propolis_api_types::instance_spec::components::{
     backends::DlpiNetworkBackend,
@@ -314,7 +314,7 @@ impl VmTopology {
             // cleared, and SMBIOS reports a core per vCPU with no hardware
             // threads. Keep rendering it that way so existing instances see
             // the same CPUID and SMBIOS.
-            ApicIdLayout::contiguous(cpus_nz, false)
+            ApicIdLayout::contiguous(cpus_nz, Smt::Disabled)
                 .with_max_vcpus_sharing_l3(max_vcpus_sharing_l3)
                 .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap())
         } else {
@@ -336,7 +336,8 @@ impl VmTopology {
                 return Err(TopologyError::L3SmallerThanCore);
             }
 
-            ApicIdLayout::contiguous(cpus_nz, has_smt)
+            let smt = if has_smt { Smt::Enabled } else { Smt::Disabled };
+            ApicIdLayout::contiguous(cpus_nz, smt)
                 .with_max_vcpus_sharing_l3(max_vcpus_sharing_l3)
         };
 

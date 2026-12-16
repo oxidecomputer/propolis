@@ -642,6 +642,7 @@ pub fn parse_brand_string(
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::topology::Smt;
     use cpuid_utils::CpuidVendor;
     use std::num::NonZeroU16;
 
@@ -700,7 +701,8 @@ mod test {
                 (0..low).chain(max + 1 - (num_vcpu - low)..=max).collect()
             }
         };
-        ApicIdLayout::from_ids(ids, has_smt).unwrap()
+        let smt = if has_smt { Smt::Enabled } else { Smt::Disabled };
+        ApicIdLayout::from_ids(ids, smt).unwrap()
     }
 
     fn specialize(
@@ -854,7 +856,8 @@ mod test {
 
     #[test]
     fn vcpu_not_in_layout() {
-        let layout = ApicIdLayout::from_ids([0u16, 1, 256, 257], true).unwrap();
+        let layout =
+            ApicIdLayout::from_ids([0u16, 1, 256, 257], Smt::Enabled).unwrap();
         for id in [2, 255, 258] {
             let res = Specializer::new().execute(
                 base_set(CpuidVendor::Amd),
@@ -870,7 +873,7 @@ mod test {
 
     #[test]
     fn sparse_ids_capped_l3() {
-        let layout = ApicIdLayout::from_ids([0u16, 1, 256, 257], true)
+        let layout = ApicIdLayout::from_ids([0u16, 1, 256, 257], Smt::Enabled)
             .unwrap()
             .with_max_vcpus_sharing_l3(NonZeroU16::new(16).unwrap());
         for vendor in VENDORS {
@@ -920,7 +923,7 @@ mod test {
         //
         // The L1/L2/L3 overrides should only affect the cache leaves.
         let nz = |n| NonZeroU16::new(n).unwrap();
-        let layout = ApicIdLayout::contiguous(nz(3), false)
+        let layout = ApicIdLayout::contiguous(nz(3), Smt::Disabled)
             .with_max_vcpus_sharing_l3(nz(3))
             .with_vcpus_sharing_l1l2(nz(2));
         assert_eq!(layout.num_cores(), 3);
