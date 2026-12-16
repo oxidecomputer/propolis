@@ -308,10 +308,10 @@ impl<'a> LinuxGuestTopo<'a> {
         value.count_ones() > 1
     }
 
-    async fn cache_info(&self) -> Vec<CacheInfo> {
+    async fn cache_info(&self, vcpu: u16) -> Vec<CacheInfo> {
         let mut result = Vec::new();
         for index in 0u8.. {
-            let stem = Self::cache_stem(0, index);
+            let stem = Self::cache_stem(vcpu, index);
             let level_out = self
                 .vm
                 .run_shell_command(&format!("cat {stem}/level 2>/dev/null"))
@@ -380,9 +380,17 @@ async fn check_legacy_topo(guest_topo: &LinuxGuestTopo<'_>) {
 // 0's thread_slibings (0b0000_0011 -> "3").  Core 1 does the same for
 // threads 2 and 3, which yields an expected core 1 thread_siblings of
 // (0b0000_1100 -> "c").
-async fn check_smt_topo(guest_topo: &LinuxGuestTopo<'_>) {
-    // All cores should be in socket 0
-    assert!(guest_topo.physical_package_ids().await.all(|item| item == 0));
+//
+// With more than one socket, the vCPUs are split evenly across them in order:
+// the first `cpus / sockets` in socket 0, the next in socket 1, and so on.
+async fn check_smt_topo(guest_topo: &LinuxGuestTopo<'_>, sockets: u16) {
+    let cpus = guest_topo.cpus().await;
+    assert!(cpus.is_multiple_of(sockets), "vCPUs split evenly into sockets");
+    let vcpus_per_socket = u32::from(cpus / sockets);
+    for (cpu, package) in guest_topo.physical_package_ids().await.enumerate() {
+        let cpu = u32::try_from(cpu).unwrap();
+        assert_eq!(package, cpu / vcpus_per_socket, "socket of cpu{cpu}");
+    }
 
     assert!(guest_topo.has_smt().await);
 
@@ -420,7 +428,7 @@ async fn check_cache_topo(
     expected_l1_caches: usize,
     l3_sharing: &str,
 ) {
-    let caches = guest_topo.cache_info().await;
+    let caches = guest_topo.cache_info(0).await;
     let has_smt = guest_topo.has_smt().await;
 
     for cache in &caches {
@@ -556,7 +564,7 @@ async fn guest_cpu_legacy_topo_test(ctx: &TestCtx) {
     };
 
     match host_cpu_vendor() {
-        CpuVendor::Intel => check_smt_topo(&guest_topo).await,
+        CpuVendor::Intel => check_smt_topo(&guest_topo, 1).await,
         CpuVendor::Amd => check_legacy_topo(&guest_topo).await,
     };
 
@@ -621,9 +629,55 @@ async fn guest_cpu_single_socket_smt(ctx: &TestCtx) {
         }
     };
 
-    check_smt_topo(&guest_topo).await;
+    check_smt_topo(&guest_topo, 1).await;
 
     check_cache_topo(&guest_topo, expected_l1_caches, &expected_l3_share).await;
+}
+
+#[phd_testcase]
+async fn guest_cpu_two_sockets_smt(ctx: &TestCtx) {
+    // Two sockets of two cores with SMT each, so vCPUs 0-3 are socket 0 and
+    // vCPUs 4-7 are socket 1, each with its own L3.
+    const CPUS: u16 = 8;
+    const SOCKETS: u16 = 2;
+    let mut test_topo = CpuTopology::single_socket_zen3_zen5();
+    test_topo.sockets = SOCKETS;
+    test_topo.max_vcpus_sharing_l3 = CPUS / SOCKETS;
+
+    let mut cfg = ctx.vm_config_builder("guest_cpu_two_sockets_smt");
+    cfg.cpus(CPUS);
+    cfg.cpu_topology(test_topo);
+    let mut vm = ctx.spawn_vm(&cfg, None).await?;
+    vm.launch().await?;
+    vm.wait_to_boot().await?;
+
+    if !vm.guest_os_kind().is_linux() {
+        phd_skip!(format!(
+            "guest topo test does not yet have support for {:?}",
+            vm.guest_os_kind()
+        ));
+    }
+
+    let guest_topo = LinuxGuestTopo::new(&vm).await;
+    assert_eq!(guest_topo.cpus().await, CPUS);
+
+    check_smt_topo(&guest_topo, SOCKETS).await;
+
+    // See `guest_cpu_single_socket_smt` for why AMD hosts show one L1 here.
+    let expected_l1_caches = match host_cpu_vendor() {
+        CpuVendor::Intel => 2,
+        CpuVendor::Amd => 1,
+    };
+    check_cache_topo(&guest_topo, expected_l1_caches, "0-3").await;
+
+    // The second socket's L3 is shared by its own vCPUs only.
+    let l3 = guest_topo
+        .cache_info(CPUS / SOCKETS)
+        .await
+        .into_iter()
+        .find(|cache| cache.level == 3)
+        .expect("second socket has an L3");
+    assert_eq!(l3.shared_cpu_list, "4-7");
 }
 
 const CPUID_LINUX_UTIL: &[u8] =
