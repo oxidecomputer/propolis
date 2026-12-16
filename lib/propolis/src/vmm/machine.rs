@@ -350,8 +350,9 @@ impl Builder {
             .unwrap_or(Arc::new(BhyveGuestInterface::new()));
 
         if let Err(e) = guest_hv_interface.attach(&acc_mem, hdl.clone()) {
-            // Put the handle back into the builder. The builder's Drop destroys
-            // the VM only if the builder has the handle.
+            // `finalize` took the handle out of the builder above. Put it back
+            // before returning, so that the builder's Drop destroys the VM.
+            // Drop is a no-op for a builder with no handle.
             self.inner_hdl = Some(hdl);
             return Err(e);
         }
