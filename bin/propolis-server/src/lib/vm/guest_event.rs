@@ -6,6 +6,8 @@
 
 use std::{collections::VecDeque, time::Duration};
 
+use propolis::common::VcpuId;
+
 /// An event raised by some component in the instance (e.g. a vCPU or the
 /// chipset) that the state worker must handle.
 ///
@@ -20,7 +22,7 @@ pub(super) enum GuestEvent {
     VcpuSuspendReset(Duration),
     /// Fired when the bhyve VM resets due to a triple fault. The first element
     /// identifies the vCPU that sent this notification.
-    VcpuSuspendTripleFault(i32, Duration),
+    VcpuSuspendTripleFault(VcpuId, Duration),
     /// Chipset signaled halt condition
     ChipsetHalt,
     /// Chipset signaled reboot condition
@@ -36,13 +38,13 @@ pub(super) struct GuestEventQueue {
 pub(crate) trait VcpuEventHandler: Send + Sync {
     fn suspend_halt_event(&self, when: Duration);
     fn suspend_reset_event(&self, when: Duration);
-    fn suspend_triple_fault_event(&self, vcpu_id: i32, when: Duration);
+    fn suspend_triple_fault_event(&self, vcpu_id: VcpuId, when: Duration);
     fn unhandled_vm_exit(
         &self,
-        vcpu_id: i32,
+        vcpu_id: VcpuId,
         exit: propolis::exits::VmExitKind,
     );
-    fn io_error_event(&self, vcpu_id: i32, error: std::io::Error);
+    fn io_error_event(&self, vcpu_id: VcpuId, error: std::io::Error);
 }
 
 /// A sink for events raised by a VM's chipset.

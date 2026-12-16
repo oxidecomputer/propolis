@@ -59,7 +59,9 @@ pub struct Main {
     /// A selector for the vCPU topology a guest should see.
     ///
     /// The default vCPU topology is `single_socket`, with all vCPUs in one
-    /// socket with SMT enabled.
+    /// socket with SMT enabled. `legacy_single_thread_sockets` reproduces
+    /// propolis-server's legacy topology, where guests see vCPU-many
+    /// single-thread sockets.
     #[serde(default = "default_cpu_topology")]
     pub cpu_topology: String,
 
@@ -67,8 +69,9 @@ pub struct Main {
     /// must include 0. bhyve uses a vCPU's ID as its APIC ID, so sparse IDs
     /// (e.g. `[0, 1, 256, 257]`) can be used to test guest handling of
     /// non-contiguous APIC IDs or x2APIC. Sparse IDs require the
-    /// `single_socket` CPU topology, which enables SMT and thus vCPUs must
-    /// come in sibling pairs (2n, 2n+1).
+    /// `single_socket` CPU topology, which enables SMT: IDs 2n and 2n+1 are
+    /// sibling threads of one core, and a core may have both or just one
+    /// populated.
     ///
     /// Default: `0..cpus`
     pub vcpu_ids: Option<Vec<u16>>,

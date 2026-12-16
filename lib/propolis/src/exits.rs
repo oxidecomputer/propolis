@@ -12,7 +12,7 @@ use bhyve_api::{
     vm_suspend_how,
 };
 
-use crate::common::GuestData;
+use crate::common::{GuestData, VcpuId};
 
 /// Describes the reason for exiting execution of a vCPU.
 pub struct VmExit {
@@ -121,7 +121,7 @@ impl From<&bhyve_api::vm_inst_emul> for InstEmul {
 pub enum Suspend {
     Halt,
     Reset,
-    TripleFault(i32),
+    TripleFault(Option<VcpuId>),
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -278,7 +278,9 @@ impl VmExitKind {
                     | Some(vm_suspend_how::VM_SUSPEND_HALT) => Suspend::Halt,
                     Some(vm_suspend_how::VM_SUSPEND_TRIPLEFAULT) => {
                         Suspend::TripleFault(
-                            valid_detail.then_some(detail.source).unwrap_or(-1),
+                            valid_detail
+                                .then(|| VcpuId::from_raw(detail.source))
+                                .flatten(),
                         )
                     }
                     Some(vm_suspend_how::VM_SUSPEND_NONE) | None => {

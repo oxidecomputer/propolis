@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::fs::File;
 use std::io::{Error, ErrorKind, IsTerminal, Result};
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,7 +24,7 @@ use strum::IntoEnumIterator;
 use tokio::runtime;
 
 use propolis::chardev::{BlockingSource, Sink, Source, UDSock};
-use propolis::common::{DeviceMetadataMap, GB, MB};
+use propolis::common::{DeviceMetadataMap, VcpuId, GB, MB};
 use propolis::enlightenment::{bhyve, hyperv, Enlightenment};
 use propolis::firmware::{acpi, smbios};
 use propolis::hw::chipset::{i440fx, Chipset};
@@ -32,6 +33,7 @@ use propolis::hw::qemu::fwcfg;
 use propolis::hw::uart::{LpcUart, LpcUartMetadata};
 use propolis::hw::{ibmpc, qemu};
 use propolis::intr_pins::FuncPin;
+use propolis::topology::{ApicIdLayout, Smt};
 use propolis::usdt::register_probes;
 use propolis::vcpu::Vcpu;
 use propolis::vmm::{Builder, Machine};
@@ -100,7 +102,7 @@ impl From<propolis::exits::Suspend> for InstEvent {
 // derived Debug impl which does read those bits.
 #[allow(dead_code)]
 enum EventCtx {
-    Vcpu(i32),
+    Vcpu(VcpuId),
     Pin(String),
     User(String),
     Other(String),
@@ -710,7 +712,7 @@ impl Instance {
                                     .push(kind.into(), EventCtx::Vcpu(vcpu.id));
                             }
                             exits::Suspend::TripleFault(vcpuid) => {
-                                if vcpuid == -1 || vcpuid == vcpu.id {
+                                if vcpuid.is_none_or(|id| id == vcpu.id) {
                                     inner.eq.push(
                                         kind.into(),
                                         EventCtx::Vcpu(vcpu.id),
@@ -777,7 +779,7 @@ impl Instance {
 fn build_machine(
     log: &slog::Logger,
     name: &str,
-    vcpu_ids: &[u16],
+    apic_id_layout: ApicIdLayout,
     lowmem: usize,
     highmem: usize,
     use_reservoir: bool,
@@ -791,7 +793,7 @@ fn build_machine(
             ..Default::default()
         },
     )?
-    .vcpu_ids(vcpu_ids.iter().copied())?
+    .apic_id_layout(apic_id_layout)?
     .add_mem_region(0, lowmem, "lowmem")?
     .add_rom_region(0x1_0000_0000 - MAX_ROM_SIZE, MAX_ROM_SIZE, "bootrom")?
     .add_mmio_region(0xc000_0000, 0x2000_0000, "dev32")?
@@ -909,8 +911,9 @@ struct SmbiosParams {
     memory_size: usize,
     rom_size: usize,
     rom_version: String,
-    num_cpus: u16,
-    has_smt: bool,
+    core_count: u16,
+    thread_count: u16,
+    hardware_thread: bool,
     cpuid_ident: Option<CpuidValues>,
     cpuid_procname: Option<[CpuidValues; 3]>,
 }
@@ -983,9 +986,8 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         .and_then(|e| cpuid::parse_brand_string(e).ok())
         .unwrap_or("".to_string());
 
-    let thread_count = params.num_cpus;
-    let core_count =
-        if params.has_smt { params.num_cpus / 2 } else { params.num_cpus };
+    let core_count = params.core_count;
+    let thread_count = params.thread_count;
 
     let mut smb_type4 = smbios::table::Type4 {
         proc_type: type4::ProcType::Central,
@@ -1006,7 +1008,7 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         ..Default::default()
     };
 
-    if params.has_smt {
+    if params.hardware_thread {
         smb_type4.proc_characteristics |=
             type4::Characteristics::HARDWARE_THREAD;
     }
@@ -1160,100 +1162,52 @@ fn generate_acpi_tables(
     Ok(acpi_tables.build())
 }
 
-/// Wrapper to pretty-print vCPU IDs by collapsing consecutive IDs into ranges.
-struct VcpuIds<'a>(&'a [u16]);
-
-impl fmt::Display for VcpuIds<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let runs = self.0.chunk_by(|&a, &b| a.checked_add(1) == Some(b));
-        for (i, run) in runs.enumerate() {
-            let sep = if i == 0 { "" } else { "," };
-            match run {
-                [id] => write!(f, "{sep}{id}")?,
-                [start, .., end] => write!(f, "{sep}{start}-{end}")?,
-                [] => unreachable!("chunk_by never returns empty chunks"),
-            }
-        }
-        Ok(())
-    }
-}
-
 fn setup_instance(
     config: config::Config,
     from_restore: bool,
     log: &slog::Logger,
 ) -> anyhow::Result<(Instance, Arc<UDSock>)> {
     let vm_name = &config.main.name;
-    let cpus = config.main.cpus;
+    let cpus =
+        NonZeroU16::new(config.main.cpus).context("`cpus` must be non-zero")?;
 
-    if cpus == 0 {
-        anyhow::bail!("`cpus` must be at least 1");
-    }
-
-    let vcpu_ids;
-    let vcpu_ids = match &config.main.vcpu_ids {
-        Some(ids) => {
-            if ids.len() != usize::from(cpus) {
-                anyhow::bail!(
-                    "vcpu_ids has {} entries but cpus is {cpus}",
-                    ids.len()
-                );
-            }
-            ids
-        }
-        None => {
-            vcpu_ids = (0..cpus).collect();
-            &vcpu_ids
-        }
-    };
-
-    let (sockets, has_smt) = match config.main.cpu_topology.as_str() {
-        "single_socket" => (1, true),
-        "legacy_single_thread_sockets" => (cpus, false),
+    let legacy = match config.main.cpu_topology.as_str() {
+        "single_socket" => false,
+        "legacy_single_thread_sockets" => true,
         other => anyhow::bail!(
             "cpu_topology must be omitted, \"single_socket\" \
              or \"legacy_single_thread_sockets\". got: {other}"
         ),
     };
 
-    if has_smt && !cpus.is_multiple_of(2) {
-        anyhow::bail!(
-            "SMT requires vCPU count is a multiple of two (got: {cpus})"
-        );
-    }
+    let smt = if legacy { Smt::Disabled } else { Smt::Enabled };
+    let mut apic_id_layout = match &config.main.vcpu_ids {
+        Some(ids) => {
+            if ids.len() != usize::from(cpus.get()) {
+                anyhow::bail!(
+                    "vcpu_ids has {} entries but cpus is {cpus}",
+                    ids.len()
+                );
+            }
+            ApicIdLayout::from_ids(ids.iter().copied(), smt)
+                .context("invalid vcpu_ids")?
+        }
+        None => ApicIdLayout::contiguous(cpus, smt),
+    };
 
-    // With SMT enabled, guests will see each core as having two threads
-    // distinguished by the low bit of their APIC IDs. With `cpus / 2` cores
-    // reported in SMBIOS and CPUID, ensure each sibling pair is present
-    // to remain consistent.
-    if has_smt {
-        if let Some(id) =
-            vcpu_ids.iter().find(|&&id| !vcpu_ids.contains(&(id ^ 1)))
-        {
+    if legacy {
+        if !apic_id_layout.is_contiguous() {
             anyhow::bail!(
-                "SMT requires vCPU IDs come in sibling pairs (2n, 2n+1): \
-                 vCPU {id} is missing its sibling {}",
-                id ^ 1
+                "non-contiguous vCPU IDs require `single_socket` topology"
             );
         }
-    }
 
-    if !cpus.is_multiple_of(sockets) {
-        anyhow::bail!(
-            "vCPUs do not evenly divide into sockets: {} % {} != 0",
-            cpus,
-            sockets
-        );
-    }
-    let cpus_per_socket = cpus / sockets;
-
-    // A bit of a cheat here but we check that `vcpu_ids.len() == cpus`
-    // above and the builder will verify no duplicates.
-    let contiguous = vcpu_ids.iter().max() == Some(&(cpus - 1));
-    if sockets != 1 && !contiguous {
-        anyhow::bail!(
-            "non-contiguous vCPU IDs require `single_socket` topology"
-        );
+        // Match propolis-server's legacy topology: every vCPU a single-thread
+        // core, one L3 shared by all of them, and L1/L2 reported as shared by
+        // two threads.
+        apic_id_layout = apic_id_layout
+            .with_max_vcpus_sharing_l3(cpus)
+            .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap());
     }
 
     let memsize: usize = config.main.memory * MB;
@@ -1279,11 +1233,11 @@ fn setup_instance(
     }
 
     slog::info!(log, "Creating VM with {} vCPUs, {} lowmem, {} highmem",
-        cpus, lowmem, highmem; "vcpu_ids" => %VcpuIds(vcpu_ids));
+        cpus, lowmem, highmem; "apic_id_layout" => ?apic_id_layout);
     let machine = build_machine(
         log,
         vm_name,
-        vcpu_ids,
+        apic_id_layout,
         lowmem,
         highmem,
         use_reservoir,
@@ -1578,7 +1532,7 @@ fn setup_instance(
     fwcfg
         .insert_legacy(
             fwcfg::LegacyId::SmpCpuCount,
-            fwcfg::Entry::fixed_u32(u32::from(cpus)),
+            fwcfg::Entry::fixed_u32(u32::from(cpus.get())),
         )
         .unwrap();
 
@@ -1621,8 +1575,9 @@ fn setup_instance(
                 .bootrom_version
                 .clone()
                 .unwrap_or_else(|| "v0.0.1-alpha 1".to_string()),
-            num_cpus: cpus,
-            has_smt,
+            core_count: machine.apic_id_layout().num_cores(),
+            thread_count: machine.apic_id_layout().threads_per_package(),
+            hardware_thread: machine.apic_id_layout().has_smt(),
             cpuid_ident,
             cpuid_procname,
         })
@@ -1652,7 +1607,11 @@ fn setup_instance(
 
     let acpi_entries = generate_acpi_tables(
         config.main.acpi_variant,
-        &machine.vcpu_ids(),
+        &machine
+            .apic_id_layout()
+            .vcpu_ids()
+            .map(VcpuId::apic_id)
+            .collect::<Vec<_>>(),
         lowmem,
         &guard.inventory,
         &device_metadata,
@@ -1692,21 +1651,34 @@ fn setup_instance(
         .add_cpuid(&mut base_profile)
         .context("failed to add hypervisor cpuid leaves")?;
 
-    let max_vcpuid = machine.max_vcpu_id();
+    let layout = machine.apic_id_layout();
+    let specializer = if legacy {
+        // Mirror propolis-server's legacy topology leaf actions. Guests end
+        // up seeing vCPU-many single-thread sockets: leaf B and 8000_001E are
+        // cleared, and leaf 8000_0008 has its NC and ApicIdSize zeroed, as
+        // the server's profiles have them.
+        use cpuid::TopoKind;
+        propolis::cpuid::Specializer::new()
+            .clear_cpu_topo(
+                [
+                    TopoKind::StdB,
+                    TopoKind::Std1F,
+                    TopoKind::Ext8,
+                    TopoKind::Ext1E,
+                ]
+                .into_iter(),
+            )
+            .with_cpu_topo(
+                [TopoKind::Std1, TopoKind::Std4, TopoKind::Ext1D].into_iter(),
+            )
+    } else {
+        propolis::cpuid::Specializer::new()
+            .clear_cpu_topo(cpuid::TopoKind::iter())
+            .with_cpu_topo(cpuid::TopoKind::supported())
+    };
     for vcpu in machine.vcpus() {
-        let mut specializer = propolis::cpuid::Specializer::new(
-            std::num::NonZeroU16::new(cpus_per_socket).unwrap(),
-        )
-        .with_vcpuid(vcpu.id)
-        .clear_cpu_topo(cpuid::TopoKind::iter())
-        .with_cpu_topo(has_smt, cpuid::TopoKind::supported());
-        // The specializer currently can't deal with sparse vCPU IDs
-        // across multiple sockets (rejected above).
-        if sockets == 1 {
-            specializer = specializer.with_max_vcpuid(max_vcpuid);
-        }
         let vcpu_profile = specializer
-            .execute(base_profile.clone())
+            .execute(base_profile.clone(), layout, vcpu.id)
             .context("failed to specialize cpuid profile")?;
 
         vcpu.set_cpuid(vcpu_profile)?;

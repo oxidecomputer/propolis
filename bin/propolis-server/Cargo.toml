@@ -80,6 +80,7 @@ slog = { workspace = true, features = [ "max_level_trace", "release_max_level_de
 expectorate.workspace = true
 mockall.workspace = true
 proptest.workspace = true
+similar.workspace = true
 
 [features]
 default = []
