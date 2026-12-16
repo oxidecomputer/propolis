@@ -20,14 +20,16 @@ pub mod components {
         pub use crate::v1::components::board::Chipset;
         pub use crate::v1::components::board::Cpuid;
         pub use crate::v1::components::board::CpuidEntry;
-        pub use crate::v1::components::board::GuestHypervisorInterface;
-        pub use crate::v1::components::board::HyperVFeatureFlag;
         pub use crate::v1::components::board::I440Fx;
 
-        pub use crate::v9::components::board::Board;
         pub use crate::v9::components::board::CpuTopology;
         pub use crate::v9::components::board::TopoAction;
         pub use crate::v9::components::board::TopoLeaves;
+
+        pub use crate::v10::components::board::BhyveFeatureFlag;
+        pub use crate::v10::components::board::Board;
+        pub use crate::v10::components::board::GuestHypervisorInterface;
+        pub use crate::v10::components::board::HyperVFeatureFlag;
     }
 
     pub mod devices {
@@ -78,8 +80,8 @@ pub mod instance {
 
     pub use crate::v8::instance::InstanceStateRequested;
 
-    pub use crate::v9::api::InstanceEnsureRequest;
-    pub use crate::v9::api::InstanceInitializationMethod;
+    pub use crate::v10::api::InstanceEnsureRequest;
+    pub use crate::v10::api::InstanceInitializationMethod;
 }
 
 pub mod instance_spec {
@@ -94,9 +96,9 @@ pub mod instance_spec {
 
     pub use crate::v6::instance_spec::Component;
 
-    pub use crate::v9::instance_spec::InstanceSpec;
-    pub use crate::v9::instance_spec::InstanceSpecGetResponse;
-    pub use crate::v9::instance_spec::InstanceSpecStatus;
+    pub use crate::v10::instance_spec::InstanceSpec;
+    pub use crate::v10::instance_spec::InstanceSpecGetResponse;
+    pub use crate::v10::instance_spec::InstanceSpecStatus;
 }
 
 pub mod migration {

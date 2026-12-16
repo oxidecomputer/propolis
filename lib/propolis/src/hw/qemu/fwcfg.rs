@@ -1316,7 +1316,8 @@ pub mod formats {
     /// Instance configuration that are relevant when building the ACPI tables.
     pub struct AcpiConfig<'a> {
         pub acpi_variant: acpi::AcpiVariant,
-        pub num_cpus: u16,
+        /// vCPU IDs of the VM's vCPUs, in ascending order.
+        pub vcpu_ids: &'a [u32],
         pub pci_window_32: PciWindow,
         pub pci_window_64: PciWindow,
         pub dsdt_generators: &'a [&'a dyn acpi::DsdtGenerator],
@@ -1492,6 +1493,7 @@ pub mod formats {
         fn add_dsdt(&mut self) -> usize {
             let dsdt_config = acpi::DsdtConfig {
                 acpi_variant: self.config.acpi_variant,
+                vcpu_ids: self.config.vcpu_ids.to_vec(),
                 generators: self.config.dsdt_generators,
                 device_metadata: self.config.device_metadata,
             };
@@ -1558,6 +1560,7 @@ pub mod formats {
                 fwctrl_addr: facs_offset as u32,
                 dsdt_addr: dsdt_offset as u32,
                 x_dsdt_addr: dsdt_offset as u64,
+                x2apic: acpi::requires_x2apic(self.config.vcpu_ids),
             };
             let fadt = acpi::Fadt::new(fadt_config);
             let fadt_offset = self.tables.len();
@@ -1591,7 +1594,7 @@ pub mod formats {
         fn add_madt(&mut self) -> usize {
             let madt_config = acpi::MadtConfig {
                 acpi_variant: self.config.acpi_variant,
-                num_cpus: self.config.num_cpus,
+                vcpu_ids: self.config.vcpu_ids.to_vec(),
             };
             let madt = acpi::Madt::new(madt_config);
             let madt_offset = self.tables.len();

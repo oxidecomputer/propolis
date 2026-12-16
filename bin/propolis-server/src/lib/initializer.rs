@@ -117,9 +117,6 @@ pub enum MachineInitError {
     #[error("failed to start attestation server")]
     AttestationServer(#[source] std::io::Error),
 
-    #[error("unsupported VM configuration")]
-    UnsupportedCpuConfig(&'static str),
-
     #[cfg(feature = "falcon")]
     #[error("softnpu p9 device missing")]
     SoftNpuP9Missing,
@@ -1380,15 +1377,8 @@ impl MachineInitializer<'_> {
         // At some point we will likely alter the meaning of has_smt in specs so
         // that it can be taken as-is (see Propolis#1265 at the least)
         let topo = self.spec.board.topology;
-        let type4_count = |count: u16| -> Result<u8, MachineInitError> {
-            count.try_into().map_err(|_| {
-                MachineInitError::UnsupportedCpuConfig(
-                    "more CPUs than expressible in Type 4 SMBIOS v2.7 tables",
-                )
-            })
-        };
-        let core_count = type4_count(topo.smbios_core_count())?;
-        let thread_count = type4_count(topo.smbios_thread_count())?;
+        let core_count = topo.smbios_core_count();
+        let thread_count = topo.smbios_thread_count();
 
         let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
@@ -1535,7 +1525,6 @@ impl MachineInitializer<'_> {
     fn generate_acpi_tables(
         &self,
         acpi_variant: acpi::AcpiVariant,
-        cpus: u16,
     ) -> Result<fwcfg::formats::AcpiTables, MachineInitError> {
         let (lowmem, _) = get_spec_guest_ram_limits(self.spec);
         let generators: Vec<_> = self
@@ -1557,9 +1546,10 @@ impl MachineInitializer<'_> {
             PCI_MMIO32_END as u64,
         )?;
 
+        let vcpu_ids = self.machine.vcpu_ids();
         let config = &fwcfg::formats::AcpiConfig {
             acpi_variant,
-            num_cpus: cpus,
+            vcpu_ids: &vcpu_ids,
             pci_window_32,
             pci_window_64: fwcfg::formats::PciWindow::empty(),
             dsdt_generators: &generators,
@@ -1616,7 +1606,7 @@ impl MachineInitializer<'_> {
             .insert_named("etc/e820", e820_entry)
             .map_err(|e| MachineInitError::FwcfgInsertFailed("e820", e))?;
 
-        let acpi_entries = self.generate_acpi_tables(acpi_variant, cpus)?;
+        let acpi_entries = self.generate_acpi_tables(acpi_variant)?;
         fwcfg.insert_named("etc/acpi/tables", acpi_entries.tables).map_err(
             |e| MachineInitError::FwcfgInsertFailed("acpi/tables", e),
         )?;
@@ -1655,7 +1645,7 @@ impl MachineInitializer<'_> {
         let topo = self.spec.board.topology;
         info!(self.log, "specializing CPUID for topology"; "topology" => ?topo);
 
-        for vcpu in self.machine.vcpus.iter() {
+        for vcpu in self.machine.vcpus() {
             // Report that the guest is running on bhyve.
             //
             // The CPUID set in the spec is not allowed to contain any leaves in

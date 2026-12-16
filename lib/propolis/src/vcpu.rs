@@ -34,13 +34,6 @@ mod probes {
     fn vm_exit(vcpuid: u32, rip: u64, code: u32) {}
 }
 
-#[cfg(not(feature = "omicron-build"))]
-pub const MAXCPU: usize = bhyve_api::VM_MAXCPU;
-
-// Helios (stlouis) is built with an expanded limit of 254
-#[cfg(feature = "omicron-build")]
-pub const MAXCPU: usize = 254;
-
 #[derive(Debug, Error)]
 pub enum GetCpuidError {
     #[error("failed to read CPUID values from bhyve")]

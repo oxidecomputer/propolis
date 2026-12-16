@@ -13,7 +13,7 @@ use propolis_api_types::instance_spec::{
     components::devices::{BootSettings, SerialPort as SerialPortDesc},
     SpecKey,
 };
-use propolis_api_types_versions::{v1, v2, v3, v6};
+use propolis_api_types_versions::{v1, v10, v2, v3, v6};
 
 #[cfg(feature = "falcon")]
 use propolis_api_types::instance_spec::components::devices::SoftNpuPort as SoftNpuPortSpec;
@@ -163,6 +163,14 @@ impl TryFrom<Spec> for v1::instance_spec::InstanceSpec {
                     .to_string(),
             ));
         }
+
+        // Guest hypervisor interface features added in v10 can't be expressed
+        // in a v1 board.
+        let guest_hv_interface = guest_hv_interface.try_into().map_err(
+            |e: v10::components::board::InvalidV1GuestHypervisorInterface| {
+                LegacyApiSpecError::IncompatibleComponent(e.to_string())
+            },
+        )?;
 
         let board = v1::components::board::Board {
             cpus: cpus_u8,

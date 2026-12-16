@@ -311,8 +311,7 @@ impl Instance {
                 let total_cpus =
                     pbind::online_cpus().expect("can get processor count");
                 let vcpu_count: i32 = machine
-                    .vcpus
-                    .len()
+                    .num_vcpus()
                     .try_into()
                     .expect("vCPU count <= MAXCPU < i32::MAX");
 
@@ -329,12 +328,12 @@ impl Instance {
                 bind_cpus
             }
             Some(config::BindingStrategy::Any) | None => {
-                vec![None; machine.vcpus.len()]
+                vec![None; machine.num_vcpus()]
             }
         };
 
         for (vcpu, bind_cpu) in
-            machine.vcpus.iter().map(Arc::clone).zip(bind_cpus)
+            machine.vcpus().into_iter().cloned().zip(bind_cpus)
         {
             let (task, ctrl) =
                 propolis::tasks::TaskHdl::new_held(Some(vcpu.barrier_fn()));
@@ -778,7 +777,7 @@ impl Instance {
 fn build_machine(
     log: &slog::Logger,
     name: &str,
-    max_cpu: u16,
+    vcpu_ids: &[u16],
     lowmem: usize,
     highmem: usize,
     use_reservoir: bool,
@@ -792,7 +791,7 @@ fn build_machine(
             ..Default::default()
         },
     )?
-    .max_cpus(max_cpu)?
+    .vcpu_ids(vcpu_ids.iter().copied())?
     .add_mem_region(0, lowmem, "lowmem")?
     .add_rom_region(0x1_0000_0000 - MAX_ROM_SIZE, MAX_ROM_SIZE, "bootrom")?
     .add_mmio_region(0xc000_0000, 0x2000_0000, "dev32")?
@@ -811,12 +810,20 @@ fn build_machine(
     )?;
 
     let hv = match hv_interface {
-        config::HypervisorInterface::Bhyve => {
-            Arc::new(bhyve::BhyveGuestInterface) as Arc<dyn Enlightenment>
+        config::HypervisorInterface::Bhyve { ext_msi_dest_id } => {
+            let feats = bhyve::Features { ext_msi_dest_id: *ext_msi_dest_id };
+            Arc::new(bhyve::BhyveGuestInterface::with_features(feats)?)
+                as Arc<dyn Enlightenment>
         }
-        config::HypervisorInterface::HyperV { reference_tsc } => {
-            let hv_feats = hyperv::Features { reference_tsc: *reference_tsc };
-            Arc::new(hyperv::HyperV::new(log, hv_feats))
+        config::HypervisorInterface::HyperV {
+            reference_tsc,
+            extended_ioapic_rte,
+        } => {
+            let hv_feats = hyperv::Features {
+                reference_tsc: *reference_tsc,
+                extended_ioapic_rte: *extended_ioapic_rte,
+            };
+            Arc::new(hyperv::HyperV::new(log, hv_feats)?)
                 as Arc<dyn Enlightenment>
         }
     };
@@ -976,12 +983,9 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         .and_then(|e| cpuid::parse_brand_string(e).ok())
         .unwrap_or("".to_string());
 
-    let num_cpus: u8 = params.num_cpus.try_into().map_err(|_| {
-        anyhow::anyhow!("SMBIOS tables cannot yet express >255 CPUs")
-    })?;
-
-    let thread_count = num_cpus;
-    let core_count = if params.has_smt { num_cpus / 2 } else { num_cpus };
+    let thread_count = params.num_cpus;
+    let core_count =
+        if params.has_smt { params.num_cpus / 2 } else { params.num_cpus };
 
     let mut smb_type4 = smbios::table::Type4 {
         proc_type: type4::ProcType::Central,
@@ -1117,7 +1121,7 @@ fn generate_bootorder(
 
 fn generate_acpi_tables(
     acpi_variant: acpi::AcpiVariant,
-    num_cpus: u16,
+    vcpu_ids: &[u32],
     lowmem: usize,
     inventory: &Inventory,
     device_metadata: &DeviceMetadataMap,
@@ -1145,7 +1149,7 @@ fn generate_acpi_tables(
 
     let config = &fwcfg::formats::AcpiConfig {
         acpi_variant,
-        num_cpus,
+        vcpu_ids,
         pci_window_32,
         pci_window_64: fwcfg::formats::PciWindow::empty(),
         dsdt_generators: &generators,
@@ -1156,6 +1160,24 @@ fn generate_acpi_tables(
     Ok(acpi_tables.build())
 }
 
+/// Wrapper to pretty-print vCPU IDs by collapsing consecutive IDs into ranges.
+struct VcpuIds<'a>(&'a [u16]);
+
+impl fmt::Display for VcpuIds<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let runs = self.0.chunk_by(|&a, &b| a.checked_add(1) == Some(b));
+        for (i, run) in runs.enumerate() {
+            let sep = if i == 0 { "" } else { "," };
+            match run {
+                [id] => write!(f, "{sep}{id}")?,
+                [start, .., end] => write!(f, "{sep}{start}-{end}")?,
+                [] => unreachable!("chunk_by never returns empty chunks"),
+            }
+        }
+        Ok(())
+    }
+}
+
 fn setup_instance(
     config: config::Config,
     from_restore: bool,
@@ -1163,6 +1185,27 @@ fn setup_instance(
 ) -> anyhow::Result<(Instance, Arc<UDSock>)> {
     let vm_name = &config.main.name;
     let cpus = config.main.cpus;
+
+    if cpus == 0 {
+        anyhow::bail!("`cpus` must be at least 1");
+    }
+
+    let vcpu_ids;
+    let vcpu_ids = match &config.main.vcpu_ids {
+        Some(ids) => {
+            if ids.len() != usize::from(cpus) {
+                anyhow::bail!(
+                    "vcpu_ids has {} entries but cpus is {cpus}",
+                    ids.len()
+                );
+            }
+            ids
+        }
+        None => {
+            vcpu_ids = (0..cpus).collect();
+            &vcpu_ids
+        }
+    };
 
     let (sockets, has_smt) = match config.main.cpu_topology.as_str() {
         "single_socket" => (1, true),
@@ -1176,6 +1219,40 @@ fn setup_instance(
     if has_smt && !cpus.is_multiple_of(2) {
         anyhow::bail!(
             "SMT requires vCPU count is a multiple of two (got: {cpus})"
+        );
+    }
+
+    // With SMT enabled, guests will see each core as having two threads
+    // distinguished by the low bit of their APIC IDs. With `cpus / 2` cores
+    // reported in SMBIOS and CPUID, ensure each sibling pair is present
+    // to remain consistent.
+    if has_smt {
+        if let Some(id) =
+            vcpu_ids.iter().find(|&&id| !vcpu_ids.contains(&(id ^ 1)))
+        {
+            anyhow::bail!(
+                "SMT requires vCPU IDs come in sibling pairs (2n, 2n+1): \
+                 vCPU {id} is missing its sibling {}",
+                id ^ 1
+            );
+        }
+    }
+
+    if !cpus.is_multiple_of(sockets) {
+        anyhow::bail!(
+            "vCPUs do not evenly divide into sockets: {} % {} != 0",
+            cpus,
+            sockets
+        );
+    }
+    let cpus_per_socket = cpus / sockets;
+
+    // A bit of a cheat here but we check that `vcpu_ids.len() == cpus`
+    // above and the builder will verify no duplicates.
+    let contiguous = vcpu_ids.iter().max() == Some(&(cpus - 1));
+    if sockets != 1 && !contiguous {
+        anyhow::bail!(
+            "non-contiguous vCPU IDs require `single_socket` topology"
         );
     }
 
@@ -1202,11 +1279,11 @@ fn setup_instance(
     }
 
     slog::info!(log, "Creating VM with {} vCPUs, {} lowmem, {} highmem",
-        cpus, lowmem, highmem;);
+        cpus, lowmem, highmem; "vcpu_ids" => %VcpuIds(vcpu_ids));
     let machine = build_machine(
         log,
         vm_name,
-        cpus,
+        vcpu_ids,
         lowmem,
         highmem,
         use_reservoir,
@@ -1239,7 +1316,7 @@ fn setup_instance(
     drop(romfp);
 
     // Add vCPUs to inventory, since they count as devices
-    for vcpu in machine.vcpus.iter() {
+    for vcpu in machine.vcpus() {
         guard.inventory.register_instance(vcpu, &vcpu.id.to_string())
     }
 
@@ -1588,7 +1665,7 @@ fn setup_instance(
 
     let acpi_entries = generate_acpi_tables(
         config.main.acpi_variant,
-        cpus,
+        &machine.vcpu_ids(),
         lowmem,
         &guard.inventory,
         &device_metadata,
@@ -1628,26 +1705,22 @@ fn setup_instance(
         .add_cpuid(&mut base_profile)
         .context("failed to add hypervisor cpuid leaves")?;
 
-    let cpus = config.main.cpus;
-
-    if !cpus.is_multiple_of(sockets) {
-        anyhow::bail!(
-            "vCPUs do not evenly divide into sockets: {} % {} != 0",
-            cpus,
-            sockets
-        );
-    }
-    let cpus_per_socket = cpus / sockets;
-
-    for vcpu in machine.vcpus.iter() {
-        let vcpu_profile = propolis::cpuid::Specializer::new(
+    let max_vcpuid = machine.max_vcpu_id();
+    for vcpu in machine.vcpus() {
+        let mut specializer = propolis::cpuid::Specializer::new(
             std::num::NonZeroU16::new(cpus_per_socket).unwrap(),
         )
         .with_vcpuid(vcpu.id)
         .clear_cpu_topo(cpuid::TopoKind::iter())
-        .with_cpu_topo(has_smt, cpuid::TopoKind::supported())
-        .execute(base_profile.clone())
-        .context("failed to specialize cpuid profile")?;
+        .with_cpu_topo(has_smt, cpuid::TopoKind::supported());
+        // The specializer currently can't deal with sparse vCPU IDs
+        // across multiple sockets (rejected above).
+        if sockets == 1 {
+            specializer = specializer.with_max_vcpuid(max_vcpuid);
+        }
+        let vcpu_profile = specializer
+            .execute(base_profile.clone())
+            .context("failed to specialize cpuid profile")?;
 
         vcpu.set_cpuid(vcpu_profile)?;
         vcpu.set_default_capabs()?;

@@ -10,6 +10,13 @@ use table::{Table, Type127};
 mod bits;
 pub mod table;
 
+/// SMBIOS version.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub enum SmbiosVersion {
+    V2_7,
+    V3_0,
+}
+
 /// Collection of SMBIOS [table] instances, which will be rendered out
 /// into two blocks of raw bytes representing the SMBIOS Entry Point and
 /// SMBIOS Structure Table.
@@ -18,6 +25,7 @@ pub struct Tables {
     total_size: usize,
     max_single_size: usize,
     eot_handle: Handle,
+    version: SmbiosVersion,
 }
 impl Tables {
     /// Create a new [Tables] collection.
@@ -32,6 +40,7 @@ impl Tables {
             total_size: 0,
             max_single_size: 0,
             eot_handle,
+            version: SmbiosVersion::V2_7,
         };
         this.add(eot_handle, &Type127::default()).unwrap();
 
@@ -59,6 +68,9 @@ impl Tables {
         } else {
             self.total_size += table_size;
             self.max_single_size = usize::max(self.max_single_size, table_size);
+            // Use the highest version required by any of the tables.
+            self.version = self.version.max(table.min_version());
+
             Ok(())
         }
     }
@@ -66,15 +78,22 @@ impl Tables {
     /// Build Entry Point structure.  Emits the raw-byte values of both the
     /// Entry Point and the associated Structure Table data.
     pub fn commit(self) -> TableBytes {
-        let mut data = bits::EntryPoint::new();
-        // hardcode to version 2.7 for now
-        data.major_version = 2;
-        data.minor_version = 7;
-        data.bcd_revision = 0x27;
-        data.table_length = self.total_size as u16;
-        data.num_structs = self.tables.len() as u16;
-        data.max_struct_sz = self.max_single_size as u16;
-        data.update_cksums();
+        let ep_data = match self.version {
+            SmbiosVersion::V2_7 => {
+                let mut data = bits::EntryPoint32::new();
+                data.table_length = self.total_size as u16;
+                data.num_structs = self.tables.len() as u16;
+                data.max_struct_sz = self.max_single_size as u16;
+                data.update_cksums();
+                data.to_raw_bytes().to_vec()
+            }
+            SmbiosVersion::V3_0 => {
+                let mut data = bits::EntryPoint64::new();
+                data.max_table_size = self.total_size as u32;
+                data.update_cksums();
+                data.to_raw_bytes().to_vec()
+            }
+        };
 
         let mut table_data = Vec::with_capacity(self.total_size);
         for (handle, table) in self.tables.iter() {
@@ -88,10 +107,7 @@ impl Tables {
             self.tables.get(&self.eot_handle).expect("EoT entry is present"),
         );
 
-        TableBytes {
-            entry_point: data.to_raw_bytes().to_vec(),
-            structure_table: table_data,
-        }
+        TableBytes { entry_point: ep_data, structure_table: table_data }
     }
 }
 
@@ -196,3 +212,62 @@ impl TryFrom<String> for SmbString {
 #[derive(thiserror::Error, Debug)]
 #[error("String contains NUL byte")]
 pub struct SmbStringNulError();
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use std::mem::offset_of;
+
+    #[test]
+    fn smbios_v2_7() {
+        let type4 = table::Type4 { core_count: 4, ..table::Type4::default() };
+        let mut tables = Tables::new(0x7f00.into());
+        tables.add(0x0300.into(), &type4).unwrap();
+
+        let bytes = tables.commit();
+        assert_eq!(sum_bytes(&bytes.entry_point), 0);
+        assert_eq!(bytes.entry_point[0..4], *b"_SM_");
+        assert_eq!(
+            read_u16(
+                &bytes.structure_table,
+                offset_of!(bits::Type4V2_7, core_count)
+            ),
+            4,
+        );
+    }
+
+    #[test]
+    fn smbios_v3_0() {
+        let type4 = table::Type4 { core_count: 300, ..table::Type4::default() };
+        let mut tables = Tables::new(0x7f00.into());
+        tables.add(0x0300.into(), &type4).unwrap();
+
+        let bytes = tables.commit();
+        assert_eq!(sum_bytes(&bytes.entry_point), 0);
+        assert_eq!(bytes.entry_point[0..5], *b"_SM3_");
+        assert_eq!(
+            read_u16(
+                &bytes.structure_table,
+                offset_of!(bits::Type4V3_0, core_count)
+            ),
+            0xff,
+        );
+        assert_eq!(
+            read_u16(
+                &bytes.structure_table,
+                offset_of!(bits::Type4V3_0, core_count2)
+            ),
+            300,
+        );
+    }
+
+    fn sum_bytes(data: &[u8]) -> u8 {
+        data.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte))
+    }
+
+    pub fn read_u16(data: &[u8], offset: usize) -> u16 {
+        u16::from_le_bytes(
+            <[u8; 2]>::try_from(&data[offset..offset + 2]).unwrap(),
+        )
+    }
+}

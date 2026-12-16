@@ -94,7 +94,12 @@ impl<'dr> VmConfig<'dr> {
             migration_failure: None,
             guest_hv_interface: None,
             vsock: None,
-            cpu_topology: CpuTopology::single_socket_smt(),
+            // Bit of a stretch, but an OK default, maybe? This is inaccurate in
+            // describing future systems, and Intel has logically unified L3
+            // caches even on chiplet-ful processors.
+            //
+            // We probably should just defer to the host's value here.
+            cpu_topology: CpuTopology::single_socket_zen3_zen5(),
         };
 
         config.boot_disk(

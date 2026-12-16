@@ -88,13 +88,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use propolis_api_types_versions::{v1, v2, v3, v6, v7, v9};
+use propolis_api_types_versions::{v1, v10, v2, v3, v6, v7, v9};
 
 use std::collections::BTreeMap;
 
 use crate::migrate::MigrateError;
 use crate::spec::{
-    api_spec_v1, api_spec_v2, api_spec_v3, api_spec_v6, api_spec_v9, Spec,
+    api_spec_v1, api_spec_v10, api_spec_v2, api_spec_v3, api_spec_v6,
+    api_spec_v9, Spec,
 };
 
 /// A wrapper for one of any supported `InstanceSpec` that describe a
@@ -115,6 +116,7 @@ pub(crate) enum VersionedInstanceSpec {
     V3(v3::instance_spec::InstanceSpec),
     V6(v6::instance_spec::InstanceSpec),
     V9(v9::instance_spec::InstanceSpec),
+    V10(v10::instance_spec::InstanceSpec),
 }
 
 impl VersionedInstanceSpec {
@@ -148,9 +150,13 @@ impl VersionedInstanceSpec {
             TryInto::<v6::instance_spec::InstanceSpec>::try_into(spec.clone())
         {
             VersionedInstanceSpec::V6(v6_spec)
+        } else if let Ok(v9_spec) =
+            TryInto::<v9::instance_spec::InstanceSpec>::try_into(spec.clone())
+        {
+            VersionedInstanceSpec::V9(v9_spec)
         } else {
-            VersionedInstanceSpec::V9(
-                Into::<v9::instance_spec::InstanceSpec>::into(spec.clone()),
+            VersionedInstanceSpec::V10(
+                Into::<v10::instance_spec::InstanceSpec>::into(spec.clone()),
             )
         };
         Ok(versioned)
@@ -199,8 +205,72 @@ impl VersionedInstanceSpec {
                     .map_err(|e| MigrateError::PreambleParse(e.to_string()))?
                     .finish()
             }
+            VersionedInstanceSpec::V10(mut source_spec) => {
+                api_spec_v10::amend(&mut source_spec, replacements)?;
+
+                api_spec_v10::v10_to_spec_builder(source_spec)
+                    .map_err(|e| MigrateError::PreambleParse(e.to_string()))?
+                    .finish()
+            }
         };
 
         Ok(amended_spec)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use propolis_api_types_versions::latest::components::board::{
+        CpuTopology, GuestHypervisorInterface,
+    };
+
+    use super::VersionedInstanceSpec;
+    use crate::spec::api_spec_v10::test::{
+        spec_with_interface, v10_only_interfaces,
+    };
+    use crate::spec::VmTopology;
+
+    #[test]
+    fn default_interface_uses_oldest_version() {
+        let spec = spec_with_interface(GuestHypervisorInterface::default());
+        assert!(matches!(
+            VersionedInstanceSpec::from_spec(&spec).unwrap(),
+            VersionedInstanceSpec::V1(_)
+        ));
+    }
+
+    #[test]
+    fn non_legacy_topology_migrates_as_v9() {
+        let mut spec = spec_with_interface(GuestHypervisorInterface::default());
+        spec.board.topology = VmTopology::new(
+            spec.board.cpus,
+            CpuTopology::single_socket_zen3_zen5(),
+        )
+        .unwrap();
+        let versioned = VersionedInstanceSpec::from_spec(&spec).unwrap();
+        let VersionedInstanceSpec::V9(ref v9_spec) = versioned else {
+            panic!("expected a v9 spec for a non-legacy CPU topology");
+        };
+        assert_eq!(v9_spec.board.cpu_topology, spec.board.topology.as_spec());
+
+        let roundtrip =
+            versioned.into_amended_spec(&Default::default()).unwrap();
+        assert_eq!(roundtrip.board.topology, spec.board.topology);
+    }
+
+    #[test]
+    fn v10_only_interfaces_migrate_as_v10() {
+        for iface in v10_only_interfaces() {
+            let spec = spec_with_interface(iface.clone());
+            let versioned = VersionedInstanceSpec::from_spec(&spec).unwrap();
+            let VersionedInstanceSpec::V10(ref v10_spec) = versioned else {
+                panic!("expected a v10 spec for interface {iface:?}");
+            };
+            assert_eq!(v10_spec.board.guest_hv_interface, iface);
+
+            let roundtrip =
+                versioned.into_amended_spec(&Default::default()).unwrap();
+            assert_eq!(roundtrip.board.guest_hv_interface, iface);
+        }
     }
 }
