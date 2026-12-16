@@ -246,3 +246,25 @@ async fn guest_smbios_two_sockets_smt(ctx: &TestCtx) {
 
     check_type4_hardware_thread(&vm, SOCKETS, CPUS / SOCKETS, true).await?;
 }
+
+#[phd_testcase]
+async fn guest_smbios_large_vcpu_count(ctx: &TestCtx) {
+    // 256 single-thread cores in one socket. The byte-sized Type 4 counts
+    // saturate at 255, so the guest has to read the word-sized SMBIOS 3.0
+    // counts instead.
+    const CPUS: u16 = 256;
+    let mut test_topo = CpuTopology::single_socket_zen3_zen5();
+    test_topo.has_smt = false;
+    test_topo.max_vcpus_sharing_l3 /= 2;
+
+    let mut cfg = ctx.vm_config_builder("guest_smbios_large_vcpu_count");
+    cfg.cpus(CPUS);
+    cfg.cpu_topology(test_topo);
+    // Give the guest kernel room for its per-CPU allocations.
+    cfg.memory_mib(2048);
+    let mut vm = ctx.spawn_vm(&cfg, None).await?;
+    vm.launch().await?;
+    vm.wait_to_boot().await?;
+
+    check_type4_hardware_thread(&vm, 1, CPUS, false).await?;
+}
