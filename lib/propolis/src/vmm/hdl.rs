@@ -565,7 +565,14 @@ impl VmmHdl {
     ///
     /// bhyve allocates vCPUs lazily, by ID, on first use, so a VM may use any
     /// (possibly sparse) set of IDs below this limit.
+    ///
+    /// On KVM, this returns the limit from `kvm_api::Vm::max_vcpus`, which is
+    /// at most 255.
     pub fn max_vcpus(&self) -> Result<u16> {
+        #[cfg(target_os = "linux")]
+        if let Some(kvm) = self.kvm()? {
+            return Ok(kvm.max_vcpus());
+        }
         let mut topo = bhyve_api::vm_cpu_topology::default();
         unsafe { self.ioctl(bhyve_api::VM_GET_TOPOLOGY, &mut topo) }?;
         Ok(topo.maxcpus)

@@ -107,6 +107,12 @@ impl KvmMachine {
         })
     }
 
+    /// Returns the number of vCPU IDs the VM accepts. See
+    /// [`kvm_api::Vm::max_vcpus`].
+    pub fn max_vcpus(&self) -> u16 {
+        self.vm.max_vcpus()
+    }
+
     /// Returns each range of guest memory and its address in this process.
     pub fn regions(&self) -> Vec<kvm_api::Region> {
         self.vm.regions()

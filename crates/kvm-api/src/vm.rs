@@ -71,6 +71,10 @@ const TSS_ADDR: usize = 0xfeff_d000;
 /// The number of interrupt pins on the IOAPIC that KVM emulates.
 pub const IOAPIC_PINS: u32 = 24;
 
+/// The number of local APIC IDs a vCPU can have while KVM's local APICs use
+/// 8-bit IDs. An 8-bit ID has 256 values, and 255 is the broadcast address.
+const XAPIC_IDS: usize = 255;
+
 /// IA32_TIME_STAMP_COUNTER.
 pub(crate) const MSR_TSC: u32 = 0x10;
 
@@ -143,6 +147,8 @@ pub struct Vm {
     /// KVM's MSR index list: the MSRs that KVM reports as part of a vCPU's
     /// state.
     msr_indices: Vec<u32>,
+    /// The number of vCPU IDs this VM accepts. See [`Vm::max_vcpus`].
+    max_vcpus: u16,
 }
 
 impl Vm {
@@ -158,6 +164,7 @@ impl Vm {
             .map_err(request_error("get_msr_index_list"))?
             .as_slice()
             .to_vec();
+        let max_vcpus = kvm.get_max_vcpus().min(XAPIC_IDS) as u16;
         let fd = kvm.create_vm().map_err(request_error("create_vm"))?;
         fd.set_identity_map_address(IDENTITY_MAP_ADDR)
             .map_err(request_error("set_identity_map_address"))?;
@@ -218,7 +225,19 @@ impl Vm {
             chip_reset,
             run_len,
             msr_indices,
+            max_vcpus,
         })
+    }
+
+    /// Returns the number of vCPU IDs this VM accepts. Valid vCPU IDs are
+    /// `0..max_vcpus()`.
+    ///
+    /// The value is the smaller of two limits. The first is KVM's limit on the
+    /// vCPUs of one VM. The second is 255. KVM uses a vCPU's ID as its local
+    /// APIC ID, and this crate does not ask KVM for 32-bit APIC IDs. Of the
+    /// 256 values of an 8-bit ID, 255 is the broadcast address.
+    pub fn max_vcpus(&self) -> u16 {
+        self.max_vcpus
     }
 
     /// Returns the file that holds guest memory. The byte at guest-physical
