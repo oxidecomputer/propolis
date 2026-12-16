@@ -34,11 +34,6 @@ mod probes {
     fn vm_exit(vcpuid: u32, rip: u64, code: u32) {}
 }
 
-// XXX: VM_MAXCPU is now 512 but leave this cap until the
-// remaining propolis pieces (e.g., x2APIC MADT entries,
-// SMBIOS 3.0) land.
-pub const MAXCPU: usize = 254;
-
 #[derive(Debug, Error)]
 pub enum GetCpuidError {
     #[error("failed to read CPUID values from bhyve")]

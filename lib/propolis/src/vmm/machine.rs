@@ -13,7 +13,7 @@ use crate::enlightenment::bhyve::BhyveGuestInterface;
 use crate::enlightenment::Enlightenment;
 use crate::mmio::MmioBus;
 use crate::pio::PioBus;
-use crate::vcpu::{Vcpu, MAXCPU};
+use crate::vcpu::Vcpu;
 use crate::vmm::{create_vm, CreateOpts, PhysMap, VmmHdl};
 
 /// Arbitrary limit for the top of the physical memory map.
@@ -277,12 +277,6 @@ impl Builder {
     /// Sets the number of CPUs for the machine. The vCPUs are assigned
     /// contiguous IDs starting from 0.
     pub fn max_cpus(self, max: u16) -> Result<Self> {
-        if max > MAXCPU as u16 {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "maxcpu out of range",
-            ));
-        }
         self.vcpu_ids(0..max)
     }
 
