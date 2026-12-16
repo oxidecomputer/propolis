@@ -69,7 +69,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use bhyve_api::{seg_desc, vm_reg_name, vm_run_state, vm_suspend_how};
-use cpuid_utils::CpuidSet;
+use cpuid_utils::bits::Leaf1Ecx;
+use cpuid_utils::{CpuidIdent, CpuidSet};
 use kvm_api::bindings as kb;
 use kvm_api::{request_error, ExitKind, Resume};
 
@@ -80,6 +81,9 @@ mod regs;
 
 /// Vector of the general protection fault.
 const IDT_GP: u8 = 0xd;
+
+/// IA32_APIC_BASE bit 10, which selects x2APIC mode.
+const APIC_BASE_X2APIC: u64 = 1 << 10;
 
 struct Seg {
     len: usize,
@@ -343,8 +347,35 @@ impl KvmMachine {
         regs::get_seg(&self.vcpu(id)?.hold(), reg)
     }
 
+    /// Restores a vCPU to its state at creation. If the vCPU's CPUID offers
+    /// x2APIC, this then puts the vCPU's local APIC in x2APIC mode.
     pub fn reset(&self, id: i32) -> Result<()> {
-        self.vcpu(id)?.reset()
+        let vcpu = self.vcpu(id)?;
+        vcpu.reset()?;
+
+        // KVM creates a vCPU with its local APIC in xAPIC mode. In xAPIC mode
+        // the guest reads and writes the APIC through a page of memory. Each
+        // access is a fault. KVM decodes and emulates the instruction that
+        // faulted. In x2APIC mode the guest uses MSRs, and KVM handles an MSR
+        // access without decoding an instruction.
+        //
+        // The mode is set here because illumos does not set it. illumos
+        // changes to x2APIC only when it has interrupt remapping. Interrupt
+        // remapping needs an IOMMU, and propolis does not emulate one.
+        // illumos does stay in x2APIC mode when its APIC starts in that mode.
+        let offers_x2apic =
+            self.cpuid.lock().unwrap().get(&id).is_some_and(|cpuid| {
+                cpuid
+                    .get(CpuidIdent::leaf(1))
+                    .is_some_and(|leaf| leaf.ecx & Leaf1Ecx::X2APIC.bits() != 0)
+            });
+        if !offers_x2apic {
+            return Ok(());
+        }
+        let fd = vcpu.hold();
+        let mut sregs = fd.get_sregs().map_err(request_error("get_sregs"))?;
+        sregs.apic_base |= APIC_BASE_X2APIC;
+        fd.set_sregs(&sregs).map_err(request_error("set_sregs"))
     }
 
     pub fn set_run_state(&self, id: i32, state: u32) -> Result<()> {
