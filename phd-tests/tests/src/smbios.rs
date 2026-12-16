@@ -143,27 +143,34 @@ async fn guest_type4_structures(
         .collect())
 }
 
+/// Checks that the guest sees one Type 4 structure per socket, each with
+/// `expected_threads` threads.
 async fn check_type4_hardware_thread(
     vm: &TestVm,
+    expected_sockets: u16,
     expected_threads: u16,
     has_smt: bool,
 ) -> Result<(), TestSkippedError> {
     let structures = guest_type4_structures(vm).await?;
-    let [type4] = structures.as_slice() else {
-        panic!("expected one Type 4 structure, found {}", structures.len());
-    };
+    assert_eq!(
+        structures.len(),
+        usize::from(expected_sockets),
+        "Type 4 structures"
+    );
 
     let expected_cores =
         if has_smt { expected_threads / 2 } else { expected_threads };
-    type4.check_counts(Counts {
-        core_count: expected_cores,
-        core_enabled: expected_cores,
-        thread_count: expected_threads,
-    });
+    for type4 in structures {
+        type4.check_counts(Counts {
+            core_count: expected_cores,
+            core_enabled: expected_cores,
+            thread_count: expected_threads,
+        });
 
-    let smbios_reports_smt =
-        (type4.characteristics & Type4::HARDWARE_THREAD) != 0;
-    assert_eq!(smbios_reports_smt, has_smt);
+        let smbios_reports_smt =
+            (type4.characteristics & Type4::HARDWARE_THREAD) != 0;
+        assert_eq!(smbios_reports_smt, has_smt);
+    }
 
     Ok(())
 }
@@ -180,7 +187,7 @@ async fn guest_smbios_single_socket_smt(ctx: &TestCtx) {
     )
     .await?;
 
-    check_type4_hardware_thread(&vm, num_cpus, true).await?;
+    check_type4_hardware_thread(&vm, 1, num_cpus, true).await?;
 }
 
 #[phd_testcase]
@@ -201,7 +208,7 @@ async fn guest_smbios_single_socket_no_smt(ctx: &TestCtx) {
     )
     .await?;
 
-    check_type4_hardware_thread(&vm, num_cpus, false).await?;
+    check_type4_hardware_thread(&vm, 1, num_cpus, false).await?;
 }
 
 #[phd_testcase]
@@ -216,5 +223,26 @@ async fn guest_smbios_legacy_single_thread_sockets(ctx: &TestCtx) {
     )
     .await?;
 
-    check_type4_hardware_thread(&vm, num_cpus, false).await?;
+    // The legacy topology's SMBIOS describes one package of single-thread
+    // cores, even though its CPUID leaves describe vCPU-many sockets.
+    check_type4_hardware_thread(&vm, 1, num_cpus, false).await?;
+}
+
+#[phd_testcase]
+async fn guest_smbios_two_sockets_smt(ctx: &TestCtx) {
+    // Two sockets of two SMT cores each.
+    const CPUS: u16 = 8;
+    const SOCKETS: u16 = 2;
+    let mut test_topo = CpuTopology::single_socket_zen3_zen5();
+    test_topo.sockets = SOCKETS;
+    test_topo.max_vcpus_sharing_l3 = CPUS / SOCKETS;
+
+    let mut cfg = ctx.vm_config_builder("guest_smbios_two_sockets_smt");
+    cfg.cpus(CPUS);
+    cfg.cpu_topology(test_topo);
+    let mut vm = ctx.spawn_vm(&cfg, None).await?;
+    vm.launch().await?;
+    vm.wait_to_boot().await?;
+
+    check_type4_hardware_thread(&vm, SOCKETS, CPUS / SOCKETS, true).await?;
 }
