@@ -258,60 +258,45 @@ impl<'a> LinuxGuestTopo<'a> {
         result.into_iter()
     }
 
-    /// Returns an iterator of hexadecimal bitmaps from Linux's determined
-    /// thread sharing in the guest VM.
-    ///
-    /// Since Linux uses one bit per CPU to show if threads are shared in a
-    /// processor core, this would use 65 bits for a 65-vCPU guest, or 256 bits
-    /// for a 256-vCPU guest. So use `String` here instead of parsing into a
-    /// numeric type so at least this "just works" when we get to larger core
-    /// counts.
-    async fn thread_siblings(&self) -> impl Iterator<Item = String> {
+    /// Returns an iterator of each vCPU's sibling threads as reported in
+    /// `thread_siblings_list`: either ranges such as `0-1`, lone CPUs as `3`,
+    /// or a pair joined by a comma such as `0,6`.
+    async fn thread_siblings_list(&self) -> impl Iterator<Item = String> {
         let mut result = Vec::new();
         for cpu_num in 0..self.cpus().await {
             let out = self
                 .vm
                 .run_shell_command(&format!(
-                    "cat {}/thread_siblings",
+                    "cat {}/thread_siblings_list",
                     Self::cpu_stem(cpu_num)
                 ))
                 .await
                 .expect("can get thread siblings of a core that exists");
-            let out = out.trim();
-            // Linux' `Documentation/API/stable/sysfs-devices-system-cpu` says
-            // this is "hexadecimal bitmask." This is kept a string for reasons
-            // described above so just validate the characters in it are
-            // reasonable.
-            assert!(out.chars().all(|c| c.is_ascii_hexdigit()));
-            result.push(out.to_string());
+            result.push(out.trim().to_string());
         }
         result.into_iter()
     }
 
     /// Returns true if the guest has SMT enabled.
     ///
-    /// This is determined by checking if cpu0's thread_siblings has more than
-    /// one bit set.
+    /// This is determined by checking if cpu0 has any thread siblings beyond
+    /// itself.
     async fn has_smt(&self) -> bool {
         let siblings = self
             .vm
             .run_shell_command(&format!(
-                "cat {}/thread_siblings",
+                "cat {}/thread_siblings_list",
                 Self::cpu_stem(0)
             ))
             .await
             .expect("can get thread siblings");
-        let siblings = siblings.trim();
-
-        let value = u64::from_str_radix(siblings, 16)
-            .expect("thread_siblings should be valid hex");
-        value.count_ones() > 1
+        siblings.trim() != "0"
     }
 
-    async fn cache_info(&self) -> Vec<CacheInfo> {
+    async fn cache_info(&self, vcpu: u16) -> Vec<CacheInfo> {
         let mut result = Vec::new();
         for index in 0u8.. {
-            let stem = Self::cache_stem(0, index);
+            let stem = Self::cache_stem(vcpu, index);
             let level_out = self
                 .vm
                 .run_shell_command(&format!("cat {stem}/level 2>/dev/null"))
@@ -350,23 +335,10 @@ async fn check_legacy_topo(guest_topo: &LinuxGuestTopo<'_>) {
     // Single-thread sockets, so no SMT.
     assert!(!guest_topo.has_smt().await);
 
-    // thread_siblings() should only have a single bit, matching the core's ID.
-    let siblings: Vec<_> = guest_topo.thread_siblings().await.collect();
+    // Each vCPU's only thread sibling is itself.
+    let siblings: Vec<_> = guest_topo.thread_siblings_list().await.collect();
     for (idx, siblings) in siblings.iter().enumerate() {
-        let core_char = idx / 2;
-        let mask = 1 << (idx % 4);
-        // A truly egregious conversion from single digit integer to `char`, but
-        // I don't want you to have to read `(0x30 + mask) as char`
-        let mask_str = mask.to_string();
-        assert_eq!(mask_str.len(), 1);
-        let expected_char = mask_str.chars().next().unwrap();
-        assert!(siblings.chars().enumerate().all(|(i, ch)| {
-            if i != core_char {
-                ch == '0'
-            } else {
-                ch == expected_char
-            }
-        }));
+        assert_eq!(siblings, &idx.to_string(), "cpu{idx} siblings");
     }
 }
 
@@ -375,38 +347,38 @@ async fn check_legacy_topo(guest_topo: &LinuxGuestTopo<'_>) {
 // * core 0: thread 0, thread 1
 // * core 1: thread 2, thread 3
 //
-// over in sysfs, the CPU topology files then represent sibling-ness as a
-// bitfield. So core 0 has two threads (0, 1) and their bits are set in core
-// 0's thread_slibings (0b0000_0011 -> "3").  Core 1 does the same for
-// threads 2 and 3, which yields an expected core 1 thread_siblings of
-// (0b0000_1100 -> "c").
-async fn check_smt_topo(guest_topo: &LinuxGuestTopo<'_>) {
-    // All cores should be in socket 0
-    assert!(guest_topo.physical_package_ids().await.all(|item| item == 0));
+// over in sysfs, the CPU topology files then list each thread's siblings. So
+// core 0 has two threads (0, 1) and both report a thread_siblings_list of
+// "0-1". Core 1 does the same for threads 2 and 3, which yields an expected
+// core 1 thread_siblings_list of "2-3".
+//
+// With more than one socket, the vCPUs are split evenly across them in order:
+// the first `cpus / sockets` in socket 0, the next in socket 1, and so on.
+async fn check_smt_topo(guest_topo: &LinuxGuestTopo<'_>, sockets: u16) {
+    let cpus = guest_topo.cpus().await;
+    assert!(cpus.is_multiple_of(sockets), "vCPUs split evenly into sockets");
+    let vcpus_per_socket = u32::from(cpus / sockets);
+    for (cpu, package) in guest_topo.physical_package_ids().await.enumerate() {
+        let cpu = u32::try_from(cpu).unwrap();
+        assert_eq!(package, cpu / vcpus_per_socket, "socket of cpu{cpu}");
+    }
 
     assert!(guest_topo.has_smt().await);
 
     // We currently number CPUs such that Linux numbers them as successive
     // pairs of thread twins.
-    let siblings: Vec<_> = guest_topo.thread_siblings().await.collect();
+    let siblings: Vec<_> = guest_topo.thread_siblings_list().await.collect();
     for (idx, pair) in siblings.chunks(2).enumerate() {
         assert!(pair.len() == 2, "expected even number of CPUs");
         let lower = &pair[0];
         let upper = &pair[1];
 
-        // Each pair of siblings should see that they have the same siblings
-        assert_eq!(lower, upper);
-        // Each hex digit represents 4 CPUs. With chunks(2), idx is the pair
-        // number: idx=0 is cpus 0-1, idx=1 is cpus 2-3, etc.
-        let sibling_idx = idx / 2;
-        let sibling_char = if idx % 2 == 0 { '3' } else { 'c' };
-        assert!(lower.chars().enumerate().all(|(i, ch)| {
-            if i != sibling_idx {
-                ch == '0'
-            } else {
-                ch == sibling_char
-            }
-        }));
+        // Each pair of siblings should see that they have the same siblings.
+        // With chunks(2), idx is the pair number: idx=0 is cpus 0-1, idx=1 is
+        // cpus 2-3, etc.
+        let expected = format!("{}-{}", 2 * idx, 2 * idx + 1);
+        assert_eq!(lower, &expected, "pair {idx}");
+        assert_eq!(upper, &expected, "pair {idx}");
     }
 }
 
@@ -420,7 +392,7 @@ async fn check_cache_topo(
     expected_l1_caches: usize,
     l3_sharing: &str,
 ) {
-    let caches = guest_topo.cache_info().await;
+    let caches = guest_topo.cache_info(0).await;
     let has_smt = guest_topo.has_smt().await;
 
     for cache in &caches {
@@ -556,7 +528,7 @@ async fn guest_cpu_legacy_topo_test(ctx: &TestCtx) {
     };
 
     match host_cpu_vendor() {
-        CpuVendor::Intel => check_smt_topo(&guest_topo).await,
+        CpuVendor::Intel => check_smt_topo(&guest_topo, 1).await,
         CpuVendor::Amd => check_legacy_topo(&guest_topo).await,
     };
 
@@ -621,9 +593,55 @@ async fn guest_cpu_single_socket_smt(ctx: &TestCtx) {
         }
     };
 
-    check_smt_topo(&guest_topo).await;
+    check_smt_topo(&guest_topo, 1).await;
 
     check_cache_topo(&guest_topo, expected_l1_caches, &expected_l3_share).await;
+}
+
+#[phd_testcase]
+async fn guest_cpu_two_sockets_smt(ctx: &TestCtx) {
+    // Two sockets of two cores with SMT each, so vCPUs 0-3 are socket 0 and
+    // vCPUs 4-7 are socket 1, each with its own L3.
+    const CPUS: u16 = 8;
+    const SOCKETS: u16 = 2;
+    let mut test_topo = CpuTopology::single_socket_zen3_zen5();
+    test_topo.sockets = SOCKETS;
+    test_topo.max_vcpus_sharing_l3 = CPUS / SOCKETS;
+
+    let mut cfg = ctx.vm_config_builder("guest_cpu_two_sockets_smt");
+    cfg.cpus(CPUS);
+    cfg.cpu_topology(test_topo);
+    let mut vm = ctx.spawn_vm(&cfg, None).await?;
+    vm.launch().await?;
+    vm.wait_to_boot().await?;
+
+    if !vm.guest_os_kind().is_linux() {
+        phd_skip!(format!(
+            "guest topo test does not yet have support for {:?}",
+            vm.guest_os_kind()
+        ));
+    }
+
+    let guest_topo = LinuxGuestTopo::new(&vm).await;
+    assert_eq!(guest_topo.cpus().await, CPUS);
+
+    check_smt_topo(&guest_topo, SOCKETS).await;
+
+    // See `guest_cpu_single_socket_smt` for why AMD hosts show one L1 here.
+    let expected_l1_caches = match host_cpu_vendor() {
+        CpuVendor::Intel => 2,
+        CpuVendor::Amd => 1,
+    };
+    check_cache_topo(&guest_topo, expected_l1_caches, "0-3").await;
+
+    // The second socket's L3 is shared by its own vCPUs only.
+    let l3 = guest_topo
+        .cache_info(CPUS / SOCKETS)
+        .await
+        .into_iter()
+        .find(|cache| cache.level == 3)
+        .expect("second socket has an L3");
+    assert_eq!(l3.shared_cpu_list, "4-7");
 }
 
 const CPUID_LINUX_UTIL: &[u8] =

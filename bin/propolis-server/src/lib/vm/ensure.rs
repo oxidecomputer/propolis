@@ -108,7 +108,7 @@ use propolis_api_types::instance_spec::components::board::{
     BhyveFeatureFlag, GuestHypervisorInterface, HyperVFeatureFlag,
 };
 use propolis_api_types::migration::InstanceMigrateInitiateResponse;
-use slog::{debug, info};
+use slog::{debug, info, warn};
 
 use crate::{
     initializer::{
@@ -625,11 +625,19 @@ async fn initialize_vm_objects(
     // rely on the OS to sort out the rest". This gets the largest VMs to fixed
     // vCPU->CPU assignments, which also are most likely to benefit.
     let cpu_threshold = total_cpus / 2;
-    let bind_cpus = if vcpu_count > cpu_threshold {
-        if vcpu_count > total_cpus {
+    let bind_cpus = if vcpu_count > total_cpus {
+        // Test builds may oversubscribe so that PHD can exercise vCPU counts
+        // larger than present on the host.
+        if !cfg!(feature = "failure-injection") {
             anyhow::bail!("spec requested more CPUs than are online!");
         }
 
+        warn!(log, "spec requested more CPUs than are online, not binding";
+                  "vcpu_count" => vcpu_count,
+                  "total_cpus" => total_cpus);
+
+        None
+    } else if vcpu_count > cpu_threshold {
         // Bind to the upper range of CPUs, fairly arbitrary.
         let first_bind_cpu = total_cpus - vcpu_count;
         let bind_cpus = (first_bind_cpu..total_cpus).collect();

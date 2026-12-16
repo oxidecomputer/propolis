@@ -122,6 +122,9 @@ pub enum MachineInitError {
     #[error("failed to start attestation server")]
     AttestationServer(#[source] std::io::Error),
 
+    #[error("unsupported VM configuration: {0}")]
+    UnsupportedCpuConfig(&'static str),
+
     #[cfg(feature = "falcon")]
     #[error("softnpu p9 device missing")]
     SoftNpuP9Missing,
@@ -1313,7 +1316,7 @@ impl MachineInitializer<'_> {
             .unwrap_or(0);
 
         let vendor = cpuid_vendor.map(CpuidVendor::try_from);
-        let proc_manufacturer = match vendor {
+        let proc_manufacturer: smbios::SmbString = match vendor {
             Some(Ok(CpuidVendor::Intel)) => "Intel",
             Some(Ok(CpuidVendor::Amd)) => "Advanced Micro Devices, Inc.",
             _ => "",
@@ -1340,32 +1343,34 @@ impl MachineInitializer<'_> {
             .and_then(|vals| propolis::cpuid::parse_brand_string(vals).ok())
             .unwrap_or_default();
 
-        // There is (for now) a single Type 4 table describing all vCPUs,
-        // regardless of the socket count.
+        // One Type 4 table per package.
         let layout = self.machine.apic_id_layout();
-        let core_count = layout.num_cores();
-        let thread_count = layout.threads_per_package();
-
-        let mut smb_type4 = smbios::table::Type4 {
-            proc_type: type4::ProcType::Central,
-            proc_family,
-            proc_manufacturer,
-            proc_id,
-            proc_version: proc_version.try_into().unwrap_or_default(),
-            status: type4::ProcStatus::Enabled,
-            // unknown
-            proc_upgrade: 0x2,
-            core_count,
-            core_enabled: core_count,
-            thread_count,
-            proc_characteristics: type4::Characteristics::IS_64_BIT
-                | type4::Characteristics::MULTI_CORE,
-            ..Default::default()
-        };
-
+        let proc_version: smbios::SmbString =
+            proc_version.try_into().unwrap_or_default();
+        let mut proc_characteristics = type4::Characteristics::IS_64_BIT
+            | type4::Characteristics::MULTI_CORE;
         if layout.has_smt() {
-            smb_type4.proc_characteristics |=
-                type4::Characteristics::HARDWARE_THREAD;
+            proc_characteristics |= type4::Characteristics::HARDWARE_THREAD;
+        }
+        let mut smb_type4s = Vec::new();
+        for package in layout.packages() {
+            let core_count = package.num_cores;
+            let thread_count = package.num_vcpus;
+            smb_type4s.push(smbios::table::Type4 {
+                proc_type: type4::ProcType::Central,
+                proc_family,
+                proc_manufacturer: proc_manufacturer.clone(),
+                proc_id,
+                proc_version: proc_version.clone(),
+                status: type4::ProcStatus::Enabled,
+                // unknown
+                proc_upgrade: 0x2,
+                core_count,
+                core_enabled: core_count,
+                thread_count,
+                proc_characteristics,
+                ..Default::default()
+            });
         }
 
         let memsize_bytes = (self.spec.board.memory_mb as usize) * MB;
@@ -1399,7 +1404,16 @@ impl MachineInitializer<'_> {
         let mut smb_tables = smbios::Tables::new(0x7f00.into());
         smb_tables.add(0x0000.into(), &smb_type0).unwrap();
         smb_tables.add(0x0100.into(), &smb_type1).unwrap();
-        smb_tables.add(0x0300.into(), &smb_type4).unwrap();
+        for (i, smb_type4) in smb_type4s.iter().enumerate() {
+            // Handles 0x0300..0x0400 are reserved for the Type 4 tables.
+            let handle = u16::try_from(0x0300 + i)
+                .ok()
+                .filter(|handle| *handle < 0x0400)
+                .ok_or(MachineInitError::UnsupportedCpuConfig(
+                    "more sockets than SMBIOS Type 4 handles",
+                ))?;
+            smb_tables.add(handle.into(), smb_type4).unwrap();
+        }
         smb_tables.add(phys_mem_array_handle, &smb_type16).unwrap();
         smb_tables.add(0x1700.into(), &smb_type17).unwrap();
         smb_tables.add(0x3200.into(), &smb_type32).unwrap();

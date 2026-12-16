@@ -911,8 +911,7 @@ struct SmbiosParams {
     memory_size: usize,
     rom_size: usize,
     rom_version: String,
-    core_count: u16,
-    thread_count: u16,
+    packages: Vec<propolis::topology::Package>,
     hardware_thread: bool,
     cpuid_ident: Option<CpuidValues>,
     cpuid_procname: Option<[CpuidValues; 3]>,
@@ -954,7 +953,7 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
     };
 
     let vendor = CpuidVendor::try_from(cpuid_vendor);
-    let proc_manufacturer = match vendor {
+    let proc_manufacturer: smbios::SmbString = match vendor {
         Ok(CpuidVendor::Intel) => "Intel",
         Ok(CpuidVendor::Amd) => "Advanced Micro Devices, Inc.",
         _ => "",
@@ -986,31 +985,36 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
         .and_then(|e| cpuid::parse_brand_string(e).ok())
         .unwrap_or("".to_string());
 
-    let core_count = params.core_count;
-    let thread_count = params.thread_count;
-
-    let mut smb_type4 = smbios::table::Type4 {
-        proc_type: type4::ProcType::Central,
-        proc_family,
-        proc_manufacturer,
-        proc_id,
-        proc_version: proc_version.as_str().try_into().unwrap_or_default(),
-        status: type4::ProcStatus::Enabled,
-        // "Processor Upgrade" of 2 means "Unknown" as in "Unknown upgrade
-        // method". This is somewhat more appropriate than any other value,
-        // which all suggest a socket is involved.
-        proc_upgrade: 0x2,
-        core_count,
-        core_enabled: core_count,
-        thread_count,
-        proc_characteristics: type4::Characteristics::IS_64_BIT
-            | type4::Characteristics::MULTI_CORE,
-        ..Default::default()
-    };
-
+    let proc_version: smbios::SmbString =
+        proc_version.as_str().try_into().unwrap_or_default();
+    let mut proc_characteristics =
+        type4::Characteristics::IS_64_BIT | type4::Characteristics::MULTI_CORE;
     if params.hardware_thread {
-        smb_type4.proc_characteristics |=
-            type4::Characteristics::HARDWARE_THREAD;
+        proc_characteristics |= type4::Characteristics::HARDWARE_THREAD;
+    }
+
+    // One Type 4 table per package.
+    let mut smb_type4s = Vec::new();
+    for package in &params.packages {
+        let core_count = package.num_cores;
+        let thread_count = package.num_vcpus;
+        smb_type4s.push(smbios::table::Type4 {
+            proc_type: type4::ProcType::Central,
+            proc_family,
+            proc_manufacturer: proc_manufacturer.clone(),
+            proc_id,
+            proc_version: proc_version.clone(),
+            status: type4::ProcStatus::Enabled,
+            // "Processor Upgrade" of 2 means "Unknown" as in "Unknown upgrade
+            // method". This is somewhat more appropriate than any other
+            // value, which all suggest a socket is involved.
+            proc_upgrade: 0x2,
+            core_count,
+            core_enabled: core_count,
+            thread_count,
+            proc_characteristics,
+            ..Default::default()
+        });
     }
 
     let mut smb_type16 = smbios::table::Type16 {
@@ -1038,7 +1042,14 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
     let mut smb_tables = smbios::Tables::new(0x7f00.into());
     smb_tables.add(0x0000.into(), &smb_type0).unwrap();
     smb_tables.add(0x0100.into(), &smb_type1).unwrap();
-    smb_tables.add(0x0300.into(), &smb_type4).unwrap();
+    for (i, smb_type4) in smb_type4s.iter().enumerate() {
+        // Handles 0x0300..0x0400 are reserved for the Type 4 tables.
+        let handle = u16::try_from(0x0300 + i)
+            .ok()
+            .filter(|handle| *handle < 0x0400)
+            .context("more sockets than SMBIOS Type 4 handles")?;
+        smb_tables.add(handle.into(), smb_type4).unwrap();
+    }
     smb_tables.add(phys_mem_array_handle, &smb_type16).unwrap();
     smb_tables.add(0x1700.into(), &smb_type17).unwrap();
     smb_tables.add(0x3200.into(), &smb_type32).unwrap();
@@ -1171,44 +1182,88 @@ fn setup_instance(
     let cpus =
         NonZeroU16::new(config.main.cpus).context("`cpus` must be non-zero")?;
 
-    let legacy = match config.main.cpu_topology.as_str() {
-        "single_socket" => false,
-        "legacy_single_thread_sockets" => true,
-        other => anyhow::bail!(
-            "cpu_topology must be omitted, \"single_socket\" \
-             or \"legacy_single_thread_sockets\". got: {other}"
-        ),
+    // The topology is a named preset or an explicit table. `None` is the
+    // legacy preset.
+    let topo = match &config.main.cpu_topology {
+        None
+        | Some(config::CpuTopology::Preset(
+            config::CpuTopologyPreset::SingleSocket,
+        )) => Some(config::ExplicitCpuTopology::default()),
+        Some(config::CpuTopology::Preset(
+            config::CpuTopologyPreset::LegacySingleThreadSockets,
+        )) => None,
+        Some(config::CpuTopology::Explicit(topo)) => Some(topo.clone()),
     };
+    let legacy = topo.is_none();
 
-    let smt = if legacy { Smt::Disabled } else { Smt::Enabled };
-    let mut apic_id_layout = match &config.main.vcpu_ids {
-        Some(ids) => {
-            if ids.len() != usize::from(cpus.get()) {
+    let apic_id_layout = match topo {
+        None => {
+            // Match propolis-server's legacy topology: every vCPU a
+            // single-thread core, one L3 shared by all of them, and L1/L2
+            // reported as shared by two threads.
+            ApicIdLayout::contiguous(cpus, Smt::Disabled)
+                .with_max_vcpus_sharing_l3(cpus)
+                .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap())
+        }
+        Some(topo) => {
+            let sockets = topo.sockets;
+            if !cpus.get().is_multiple_of(sockets.get()) {
                 anyhow::bail!(
-                    "vcpu_ids has {} entries but cpus is {cpus}",
-                    ids.len()
+                    "{cpus} vCPUs do not divide evenly into {sockets} sockets"
                 );
             }
-            ApicIdLayout::from_ids(ids.iter().copied(), smt)
-                .context("invalid vcpu_ids")?
+
+            let vcpus_per_socket = NonZeroU16::new(cpus.get() / sockets.get())
+                .expect("cpus is a non-zero multiple of sockets");
+
+            let smt = if topo.smt { Smt::Enabled } else { Smt::Disabled };
+
+            // A socket is a power-of-two range of APIC IDs, so contiguous IDs
+            // only form power-of-two sockets, while gaps in `vcpu_ids` allow
+            // other sizes (e.g., two sockets of 12 as 0-11 and 16-27).
+            let layout = match &topo.vcpu_ids {
+                Some(ids) => {
+                    if ids.len() != usize::from(cpus.get()) {
+                        anyhow::bail!(
+                            "vcpu_ids has {} entries but cpus is {cpus}",
+                            ids.len()
+                        );
+                    }
+                    ApicIdLayout::from_ids_multi(
+                        ids.iter().copied(),
+                        smt,
+                        sockets,
+                    )
+                    .context("invalid vcpu_ids")?
+                }
+                None => {
+                    ApicIdLayout::from_ids_multi(0..cpus.get(), smt, sockets)
+                        .context("invalid cpu_topology")?
+                }
+            };
+
+            // The split must come out even.
+            let packages = layout.packages();
+            if packages
+                .iter()
+                .any(|package| package.num_vcpus != vcpus_per_socket.get())
+            {
+                anyhow::bail!(
+                    "vCPU IDs do not form {sockets} sockets of \
+                     {vcpus_per_socket} vCPUs, but sockets of {:?}.",
+                    packages
+                        .iter()
+                        .map(|package| package.num_vcpus)
+                        .collect::<Vec<_>>()
+                );
+            }
+
+            match topo.max_vcpus_sharing_l3 {
+                Some(max) => layout.with_max_vcpus_sharing_l3(max),
+                None => layout,
+            }
         }
-        None => ApicIdLayout::contiguous(cpus, smt),
     };
-
-    if legacy {
-        if !apic_id_layout.is_contiguous() {
-            anyhow::bail!(
-                "non-contiguous vCPU IDs require `single_socket` topology"
-            );
-        }
-
-        // Match propolis-server's legacy topology: every vCPU a single-thread
-        // core, one L3 shared by all of them, and L1/L2 reported as shared by
-        // two threads.
-        apic_id_layout = apic_id_layout
-            .with_max_vcpus_sharing_l3(cpus)
-            .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap());
-    }
 
     let memsize: usize = config.main.memory * MB;
     let lowmem = memsize.min(3 * GB);
@@ -1575,8 +1630,7 @@ fn setup_instance(
                 .bootrom_version
                 .clone()
                 .unwrap_or_else(|| "v0.0.1-alpha 1".to_string()),
-            core_count: machine.apic_id_layout().num_cores(),
-            thread_count: machine.apic_id_layout().threads_per_package(),
+            packages: machine.apic_id_layout().packages(),
             hardware_thread: machine.apic_id_layout().has_smt(),
             cpuid_ident,
             cpuid_procname,

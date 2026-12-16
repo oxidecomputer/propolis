@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
@@ -47,8 +48,82 @@ impl Config {
     }
 }
 
-fn default_cpu_topology() -> String {
-    "single_socket".to_string()
+/// The vCPU topology a guest should see: either a named preset
+/// (`cpu_topology = "single_socket"`) or an explicit `[main.cpu_topology]`
+/// table.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum CpuTopology {
+    Preset(CpuTopologyPreset),
+    Explicit(ExplicitCpuTopology),
+}
+
+/// A named vCPU topology.
+#[derive(Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuTopologyPreset {
+    /// All vCPUs in one socket with SMT enabled. This is the default, and the
+    /// same as an empty `[main.cpu_topology]` table.
+    SingleSocket,
+
+    /// propolis-server's legacy topology, where guests see vCPU-many
+    /// single-thread sockets.
+    LegacySingleThreadSockets,
+}
+
+/// An explicit vCPU topology.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ExplicitCpuTopology {
+    /// IDs to assign to the VM's vCPUs. There must be `cpus` of them and they
+    /// must include 0. bhyve uses a vCPU's ID as its APIC ID, so sparse IDs
+    /// (e.g. `[0, 1, 256, 257]`) can be used to test guest handling of
+    /// non-contiguous APIC IDs or x2APIC.
+    ///
+    /// Default: `0..cpus`
+    pub vcpu_ids: Option<Vec<u16>>,
+
+    /// The number of sockets to split the vCPUs into. `cpus` must divide
+    /// evenly into them.
+    ///
+    /// A socket is a power-of-two range of APIC IDs, so with the default
+    /// contiguous `vcpu_ids` each socket must hold a power of two vCPUs.
+    ///
+    /// Default: 1
+    #[serde(default = "default_sockets")]
+    pub sockets: NonZeroU16,
+
+    /// Whether cores have two SMT threads: IDs 2n and 2n+1 are sibling
+    /// threads of one core, and a core may have both or just one populated.
+    ///
+    /// Default: true
+    #[serde(default = "default_smt")]
+    pub smt: bool,
+
+    /// The most vCPUs sharing an L3 cache. An L3 domain is also a
+    /// power-of-two range of APIC IDs, so with contiguous `vcpu_ids` a value
+    /// below the socket size must be a power of two.
+    ///
+    /// Default: all the vCPUs of a socket
+    pub max_vcpus_sharing_l3: Option<NonZeroU16>,
+}
+
+fn default_sockets() -> NonZeroU16 {
+    NonZeroU16::MIN
+}
+
+fn default_smt() -> bool {
+    true
+}
+
+impl Default for ExplicitCpuTopology {
+    fn default() -> Self {
+        Self {
+            vcpu_ids: None,
+            sockets: default_sockets(),
+            smt: default_smt(),
+            max_vcpus_sharing_l3: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -56,25 +131,12 @@ pub struct Main {
     pub name: String,
     pub cpus: u16,
 
-    /// A selector for the vCPU topology a guest should see.
+    /// The vCPU topology a guest should see, as either a named preset
+    /// (`cpu_topology = "single_socket"`) or an explicit
+    /// `[main.cpu_topology]` table.
     ///
-    /// The default vCPU topology is `single_socket`, with all vCPUs in one
-    /// socket with SMT enabled. `legacy_single_thread_sockets` reproduces
-    /// propolis-server's legacy topology, where guests see vCPU-many
-    /// single-thread sockets.
-    #[serde(default = "default_cpu_topology")]
-    pub cpu_topology: String,
-
-    /// IDs to assign to the VM's vCPUs. There must be `cpus` of them and they
-    /// must include 0. bhyve uses a vCPU's ID as its APIC ID, so sparse IDs
-    /// (e.g. `[0, 1, 256, 257]`) can be used to test guest handling of
-    /// non-contiguous APIC IDs or x2APIC. Sparse IDs require the
-    /// `single_socket` CPU topology, which enables SMT: IDs 2n and 2n+1 are
-    /// sibling threads of one core, and a core may have both or just one
-    /// populated.
-    ///
-    /// Default: `0..cpus`
-    pub vcpu_ids: Option<Vec<u16>>,
+    /// Default: `single_socket`
+    pub cpu_topology: Option<CpuTopology>,
 
     pub bootrom: String,
     pub bootrom_version: Option<String>,

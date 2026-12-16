@@ -160,9 +160,9 @@ pub(crate) enum TopologyError {
     InvalidMaxSharingL3,
     #[error("vCPUs must evenly be distributed across sockets")]
     NonHomogeneousSockets,
-    #[error("non-legacy multi-socket unsupported")]
-    MultipleSockets,
-    #[error("SMT requires even number of vCPUs")]
+    #[error("multi-socket requires power-of-two vCPUs")]
+    NonPowerOfTwoSockets,
+    #[error("SMT requires an even number of vCPUs per socket")]
     InvalidThreadCount,
     #[error("max_vcpus_sharing_l3 must be a power of two")]
     NonPowerOfTwoL3Sharing,
@@ -301,12 +301,6 @@ impl VmTopology {
         let legacy =
             spec_topology == CpuTopology::legacy_single_thread_sockets(cpus);
 
-        // Reject multiple sockets until non-legacy multi-package APIC ID
-        // layouts are properly supported.
-        if !legacy && sockets != 1 {
-            return Err(TopologyError::MultipleSockets);
-        }
-
         let apic_id_layout = if legacy {
             // The legacy topology's `has_smt: true` has only ever meant
             // "report L1/L2 as shared by two threads". Its vCPUs are
@@ -318,7 +312,15 @@ impl VmTopology {
                 .with_max_vcpus_sharing_l3(max_vcpus_sharing_l3)
                 .with_vcpus_sharing_l1l2(NonZeroU16::new(2).unwrap())
         } else {
-            if has_smt && !cpus.is_multiple_of(2) {
+            // A package is a power-of-two range of APIC IDs and with contiguous
+            // IDs we thus require a power-of-two number of vCPUs per socket.
+            // Non-power-of-two sockets may be supported in the future by
+            // using a sparse APIC ID layout.
+            let vcpus_per_socket = cpus / sockets;
+            if sockets > 1 && !vcpus_per_socket.is_power_of_two() {
+                return Err(TopologyError::NonPowerOfTwoSockets);
+            }
+            if has_smt && !vcpus_per_socket.is_multiple_of(2) {
                 return Err(TopologyError::InvalidThreadCount);
             }
 
@@ -328,7 +330,6 @@ impl VmTopology {
             // covers the whole socket, where it's merely an upper bound.
             // Likewise, a cap smaller than a core would be raised to a core.
             let l3 = max_vcpus_sharing_l3.get();
-            let vcpus_per_socket = cpus / sockets;
             if l3 < vcpus_per_socket && !l3.is_power_of_two() {
                 return Err(TopologyError::NonPowerOfTwoL3Sharing);
             }
@@ -337,7 +338,13 @@ impl VmTopology {
             }
 
             let smt = if has_smt { Smt::Enabled } else { Smt::Disabled };
-            ApicIdLayout::contiguous(cpus_nz, smt)
+            let sockets =
+                NonZeroU16::new(sockets).expect("checked non-zero above");
+            ApicIdLayout::from_ids_multi(0..cpus, smt, sockets)
+                .expect(
+                    "contiguous IDs split into power-of-two sockets of at \
+                     least a core each",
+                )
                 .with_max_vcpus_sharing_l3(max_vcpus_sharing_l3)
         };
 
@@ -622,10 +629,11 @@ pub struct SoftNpu {
 mod test {
     use super::*;
 
+    use propolis::topology::Package;
+
     #[derive(Debug, PartialEq)]
     struct SmbiosParams {
-        core_count: u16,
-        thread_count: u16,
+        packages: Vec<Package>,
         smt: bool,
     }
 
@@ -636,11 +644,13 @@ mod test {
         let vm_topo = VmTopology::new(cpus, topo)?;
         assert_eq!(vm_topo.as_spec(), topo);
         let layout = vm_topo.apic_id_layout();
-        Ok(SmbiosParams {
-            core_count: layout.num_cores(),
-            thread_count: layout.threads_per_package(),
-            smt: layout.has_smt(),
-        })
+        Ok(SmbiosParams { packages: layout.packages(), smt: layout.has_smt() })
+    }
+
+    fn packages(sockets: u16, num_cores: u16, num_vcpus: u16) -> Vec<Package> {
+        (0..u32::from(sockets))
+            .map(|index| Package { index, num_cores, num_vcpus })
+            .collect()
     }
 
     #[test]
@@ -656,8 +666,7 @@ mod test {
             assert_eq!(
                 smbios_from_spec(cpus, topo),
                 Ok(SmbiosParams {
-                    core_count: cpus,
-                    thread_count: cpus,
+                    packages: packages(1, cpus, cpus),
                     smt: false,
                 }),
                 "Legacy Topology {cpus} vCPUs"
@@ -671,7 +680,7 @@ mod test {
         assert!(!VmTopology::new(8, smt).unwrap().is_legacy());
         assert_eq!(
             smbios_from_spec(8, smt),
-            Ok(SmbiosParams { core_count: 4, thread_count: 8, smt: true })
+            Ok(SmbiosParams { packages: packages(1, 4, 8), smt: true })
         );
         assert_eq!(
             smbios_from_spec(7, smt),
@@ -681,13 +690,30 @@ mod test {
         let no_smt = CpuTopology { has_smt: false, ..smt };
         assert_eq!(
             smbios_from_spec(7, no_smt),
-            Ok(SmbiosParams { core_count: 7, thread_count: 7, smt: false })
+            Ok(SmbiosParams { packages: packages(1, 7, 7), smt: false })
         );
 
+        // Sockets must hold a power of two vCPUs, and with SMT at least two.
         let two_sockets = CpuTopology { sockets: 2, ..smt };
         assert_eq!(
             smbios_from_spec(8, two_sockets),
-            Err(TopologyError::MultipleSockets)
+            Ok(SmbiosParams { packages: packages(2, 2, 4), smt: true })
+        );
+        assert_eq!(
+            smbios_from_spec(12, two_sockets),
+            Err(TopologyError::NonPowerOfTwoSockets)
+        );
+        assert_eq!(
+            smbios_from_spec(2, two_sockets),
+            Err(TopologyError::InvalidThreadCount)
+        );
+        assert_eq!(
+            smbios_from_spec(12, CpuTopology { sockets: 2, ..no_smt }),
+            Err(TopologyError::NonPowerOfTwoSockets)
+        );
+        assert_eq!(
+            smbios_from_spec(2, CpuTopology { sockets: 2, ..no_smt }),
+            Ok(SmbiosParams { packages: packages(2, 1, 1), smt: false })
         );
         assert_eq!(
             smbios_from_spec(6, CpuTopology { sockets: 4, ..smt }),
@@ -704,9 +730,11 @@ mod test {
 
         // A legacy topology for a different vCPU count is not legacy.
         let mismatched = CpuTopology::legacy_single_thread_sockets(4);
+        let vm_topo = VmTopology::new(8, mismatched).unwrap();
+        assert!(!vm_topo.is_legacy());
         assert_eq!(
             smbios_from_spec(8, mismatched),
-            Err(TopologyError::MultipleSockets)
+            Ok(SmbiosParams { packages: packages(4, 1, 2), smt: true })
         );
     }
 
@@ -744,5 +772,17 @@ mod test {
             Err(TopologyError::L3SmallerThanCore)
         );
         assert_eq!(threads_per_l3(4, topo(true, 2)), Ok(2));
+
+        // With multiple sockets the rules apply per socket, and the L3 is
+        // capped at the socket.
+        let two_sockets =
+            |has_smt, l3| CpuTopology { sockets: 2, ..topo(has_smt, l3) };
+        assert_eq!(threads_per_l3(32, two_sockets(true, 8)), Ok(8));
+        assert_eq!(threads_per_l3(32, two_sockets(true, 16)), Ok(16));
+        assert_eq!(threads_per_l3(32, two_sockets(true, 32)), Ok(16));
+        assert_eq!(
+            threads_per_l3(32, two_sockets(true, 12)),
+            Err(TopologyError::NonPowerOfTwoL3Sharing)
+        );
     }
 }

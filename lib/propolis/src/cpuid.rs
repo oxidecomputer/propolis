@@ -550,12 +550,15 @@ impl Specializer {
                         CpuidValues {
                             eax: apic_id,
                             ebx,
-                            // ECX set to 0 indicates that there is one node in
-                            // the virtual CPU socket, and that the current
-                            // logical processor is in node 0. Until we support
-                            // core scheduling and can meaningfully communicate
-                            // NUMA topology to guests this is an OK default.
-                            ecx: 0,
+                            // ECX[10:8] = 0 indicates one node per package,
+                            // and ECX[7:0] is the node ID: with one node per
+                            // package, we report it as the package number (aka
+                            // socket). Until we support core scheduling and
+                            // can meaningfully communicate NUMA topology to
+                            // guests, this is an OK default. The field is only
+                            // 8 bits, so keep the low ones, like the compute
+                            // unit ID.
+                            ecx: (apic_id >> layout.package_shift()) & 0xff,
                             edx: 0,
                         },
                     )?;
