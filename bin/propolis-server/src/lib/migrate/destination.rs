@@ -222,9 +222,9 @@ impl<T: MigrateConn + Sync> DestinationProtocol for RonV0<T> {
             // the objects in the target's instance spec.
             let mut objects_created =
                 ensure.create_objects_from_spec(spec).await.map_err(|e| {
-                    MigrateError::TargetInstanceInitializationFailed(
-                        e.to_string(),
-                    )
+                    MigrateError::TargetInstanceInitializationFailed(format!(
+                        "{e:#}"
+                    ))
                 })?;
             objects_created.prepare_for_migration().await;
             let mut ensure = objects_created.ensure_active().await;

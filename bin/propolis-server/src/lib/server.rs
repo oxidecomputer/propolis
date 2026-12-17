@@ -303,7 +303,7 @@ impl PropolisServerApi for PropolisServerImpl {
                 ),
                 VmError::InitializationFailed(e) => {
                     HttpError::for_internal_error(format!(
-                        "VM initialization failed: {e}"
+                        "VM initialization failed: {e:#}"
                     ))
                 }
                 _ => HttpError::for_internal_error(format!(
