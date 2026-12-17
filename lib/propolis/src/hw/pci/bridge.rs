@@ -126,6 +126,10 @@ impl Bridge {
         })
     }
 
+    pub fn downstream_bus_id(&self) -> LogicalBusId {
+        self.inner.lock().unwrap().downstream_bus_id
+    }
+
     fn cfg_header_rw(&self, mut rwo: RWOp) {
         CFG_HEADER_MAP.process(&mut rwo, |id, rwo| match rwo {
             RWOp::Read(ro) => {

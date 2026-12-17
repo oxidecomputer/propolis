@@ -36,6 +36,7 @@ pub mod file_sink;
 pub mod madt;
 pub mod rsdp;
 pub mod ssdt_edk2;
+pub mod ssdt_pci_hotplug;
 pub mod xsdt;
 
 mod gpe;
@@ -54,6 +55,7 @@ pub use rsdp::{
     RSDP_XSDT_ADDR_OFFSET,
 };
 pub use ssdt_edk2::{SsdtEdk2, SsdtEdk2Config};
+pub use ssdt_pci_hotplug::SsdtPciHotplug;
 pub use xsdt::{Xsdt, XsdtConfig, XSDT_HEADER_LEN};
 
 // Values used to reference table checksums to recompute them after values are
@@ -100,6 +102,22 @@ const LOCAL_APIC_LEN: u32 = 0x10_0000;
 // information.
 const GPE0_BLK_ADDR: u16 = 0xafe0;
 const GPE0_BLK_LEN: u8 = 4;
+
+/// List of ACPI general-purpose events (GPEs) handled by Propolis.
+///
+/// When adding a new GPE, ensure it doesn't conflict with any of the existing
+/// events (even if it has a different trigger).
+#[derive(Clone, Copy, Debug)]
+pub enum Gpe {
+    PciHotplug,
+}
+impl Gpe {
+    pub const fn event(self) -> gpe::Event {
+        match self {
+            Gpe::PciHotplug => gpe::Event::new(1, gpe::Trigger::Edge),
+        }
+    }
+}
 
 pub struct Acpi {
     // The SCI state can be driven by multiple inputs that are OR'ed to
@@ -194,8 +212,11 @@ impl MigrateMulti for Acpi {
 }
 
 #[cfg(test)]
-mod test {
+pub mod test {
     use super::*;
+
+    use std::io::Write;
+
     use crate::intr_pins::test::TestPin;
     use crate::migrate::test::MigrationDriver;
 
@@ -279,5 +300,57 @@ mod test {
         // migration to avoid generating a new interrupt in the destination.
         assert!(sci.is_asserted());
         assert_eq!(sci.rises(), 0);
+    }
+
+    /// Asserts that two ACPI tables are equal.
+    ///
+    /// # Generating test data
+    ///
+    /// Golden files for expected ACPI tables are stored in the `testdata`
+    /// directory. Use `propolis-server` with the `acpi-debug` feature enabled
+    /// to create new test files or update existing ones.
+    ///
+    /// ```text
+    /// cargo build --bin propolis-server --features acpi-debug
+    /// ```
+    ///
+    /// The generated ACPI tables will be written to a directory called `acpi`
+    /// in the working directory in which `propolis-server` is running. You can
+    /// copy them over to `testdata`.
+    ///
+    /// # Loading test data
+    ///
+    /// Test files can be read and passed to this function using the
+    /// [include_bytes] macro. This allows reading the files from `testdata`
+    /// using relative paths irrespective of where the test binary is actually
+    /// running.
+    ///
+    /// # Investigating test failures
+    ///
+    /// Test failures write the generated table to a temporary file and output
+    /// the file path in the error message. Decompile the table with `iasl -d
+    /// /tmp/[file].dat` and compare it to the expected table in `testdata`.
+    #[track_caller]
+    pub fn assert_acpi_table(table_name: &str, expected: &[u8], got: &[u8]) {
+        if expected == got {
+            return;
+        }
+
+        let (mut f, path) = tempfile::Builder::new()
+            .prefix(table_name)
+            .suffix(".dat")
+            .tempfile()
+            .unwrap()
+            .keep()
+            .unwrap();
+        f.write_all(got).unwrap();
+
+        panic!(
+            "ACPI table {0} mismatch.\n\
+            Resulting table written to {1}\n\
+            Decompile with: iasl -d {1}",
+            table_name,
+            path.display(),
+        );
     }
 }

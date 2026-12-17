@@ -9,3 +9,4 @@ out/
 *.dat
 *.dsl
 !phd-tests/tests/testdata/acpi/**/*.dat
+!lib/propolis/src/firmware/acpi/testdata/**/*.dat

@@ -1058,6 +1058,7 @@ pub mod formats {
     use crate::common::DeviceMetadataMap;
     use crate::firmware::acpi;
     use crate::hw::pci;
+    use crate::hw::pci::topology::HotplugTopology;
     use acpi_tables::Aml;
     use zerocopy::{Immutable, IntoBytes};
 
@@ -1319,6 +1320,7 @@ pub mod formats {
         pub num_cpus: u8,
         pub pci_window_32: PciWindow,
         pub pci_window_64: PciWindow,
+        pub pci_hotplug_topology: Option<&'a HotplugTopology>,
         pub dsdt_generators: &'a [&'a dyn acpi::DsdtGenerator],
         pub device_metadata: &'a DeviceMetadataMap,
     }
@@ -1457,16 +1459,24 @@ pub mod formats {
             let fadt_offset = self.add_fadt(facs_offset, dsdt_offset);
 
             let madt_offset = self.add_madt();
-            let ssdt_offset = self.add_ssdt_edk2();
+            let ssdt_edk2_offset = self.add_ssdt_edk2();
 
             // OVMF actually ignores the XSDT and RSDP tables provided via
             // fw_cfg and always generates its own versions, but include them
             // here regardless for completeness.
             //
             // https://github.com/oxidecomputer/edk2/blob/f33871f488bfbbc080e0f7e3881e04d0db0b6367/OvmfPkg/AcpiPlatformDxe/QemuFwCfgAcpi.c#L891-L899
-            let xsdt_entries = vec![fadt_offset, madt_offset, ssdt_offset];
-            let xsdt_offset = self.add_xsdt(xsdt_entries);
+            let mut xsdt_entries =
+                vec![fadt_offset, madt_offset, ssdt_edk2_offset];
 
+            if let Some(pci_hotplug_topology) = self.config.pci_hotplug_topology
+            {
+                let ssdt_pci_hotplug_offset =
+                    self.add_ssdt_pci_hotplug(pci_hotplug_topology);
+                xsdt_entries.push(ssdt_pci_hotplug_offset);
+            }
+
+            let xsdt_offset = self.add_xsdt(xsdt_entries);
             self.add_rsdp(xsdt_offset);
 
             AcpiTables {
@@ -1531,7 +1541,7 @@ pub mod formats {
             ssdt.to_aml_bytes(&mut self.tables);
 
             #[cfg(feature = "acpi-debug")]
-            ssdt.to_aml_bytes(&mut acpi::FileSink::new("./acpi/ssdt.dat"));
+            ssdt.to_aml_bytes(&mut acpi::FileSink::new("./acpi/ssdt_edk2.dat"));
 
             // Mark the FWDT OperationRegion offset field as a pointer to the
             // FWDT data.
@@ -1544,6 +1554,22 @@ pub mod formats {
 
             // Recalculate checksum after changes.
             self.reset_checksum(ssdt_offset);
+
+            ssdt_offset
+        }
+
+        fn add_ssdt_pci_hotplug(
+            &mut self,
+            pci_hotplug_topology: &HotplugTopology,
+        ) -> usize {
+            let ssdt = acpi::SsdtPciHotplug { pci_hotplug_topology };
+            let ssdt_offset = self.tables.len();
+            ssdt.to_aml_bytes(&mut self.tables);
+
+            #[cfg(feature = "acpi-debug")]
+            ssdt.to_aml_bytes(&mut acpi::FileSink::new(
+                "./acpi/ssdt_pci_hotplug.dat",
+            ));
 
             ssdt_offset
         }

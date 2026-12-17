@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use super::bar::BarDefine;
+use super::topology::HotplugSlotState;
 use super::{BarN, BusLocation, Endpoint, LintrCfg};
 use crate::accessors::*;
 use crate::common::RWOp;
@@ -38,6 +39,7 @@ impl Bus {
         lintr_cfg: Option<LintrCfg>,
     ) {
         let mut inner = self.inner.lock().unwrap();
+
         let (slot_state, acc_msi, acc_mem) =
             inner.attach(location, dev.clone());
 
@@ -58,6 +60,10 @@ impl Bus {
     ) -> Option<Arc<dyn Endpoint>> {
         let inner = self.inner.lock().unwrap();
         inner.device_at(location)
+    }
+
+    pub fn slots_hotplug_state(&self) -> [HotplugSlotState; SLOTS_PER_BUS] {
+        self.inner.lock().unwrap().slots_hotplug_state()
     }
 }
 
@@ -98,7 +104,7 @@ struct SlotState {
     is_multifunc: AtomicBool,
 }
 
-const SLOTS_PER_BUS: usize = 32;
+pub const SLOTS_PER_BUS: usize = 32;
 const FUNCS_PER_SLOT: usize = 8;
 
 #[derive(Default)]
@@ -124,6 +130,35 @@ impl Slot {
             }
         }
         self.state.clone()
+    }
+
+    /// Returns the [HotplugSlotState] of the slot.
+    ///
+    /// The slot is considered hotpluggable if it's empty or if the device
+    /// occupying it only uses function 0 and is hotpluggable.
+    fn hotplug_state(&self) -> HotplugSlotState {
+        let [f0, others @ ..] = &self.funcs;
+        match f0 {
+            None => {
+                if others.iter().all(|f| f.is_none()) {
+                    // Slot is empty.
+                    return HotplugSlotState::Hotpluggable;
+                }
+                // Slot has non-zero functions.
+                return HotplugSlotState::NotHotpluggable;
+            }
+            Some(dev) => {
+                if others.iter().any(|f| f.is_some()) {
+                    // Slot has non-zero functions.
+                    return HotplugSlotState::NotHotpluggable;
+                }
+                if dev.is_hotpluggable() {
+                    return HotplugSlotState::Hotpluggable;
+                } else {
+                    return HotplugSlotState::NotHotpluggable;
+                }
+            }
+        }
     }
 }
 
@@ -250,6 +285,9 @@ impl Inner {
                 }
             }
         }
+    }
+    fn slots_hotplug_state(&self) -> [HotplugSlotState; SLOTS_PER_BUS] {
+        std::array::from_fn(|i| self.slots[i].hotplug_state())
     }
 }
 

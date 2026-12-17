@@ -13,6 +13,7 @@ use crate::hw::ids;
 use crate::vmm::Machine;
 
 use super::bridge::Bridge;
+use super::bus::SLOTS_PER_BUS;
 use super::{Bdf, Bus, BusLocation, Endpoint, LintrCfg};
 
 use thiserror::Error;
@@ -68,6 +69,7 @@ impl From<PciTopologyError> for IoError {
 pub struct Topology {
     buses: Vec<Bus>,
     logical_buses: BTreeMap<LogicalBusId, BusIndex>,
+    bridges: BTreeMap<Bdf, LogicalBusId>,
     inner: Mutex<Inner>,
 }
 
@@ -150,6 +152,34 @@ impl Topology {
         }
     }
 
+    /// Returns a snapshot view of the PCI topology hotplug state.
+    ///
+    /// This view is used to ensure consistent handling of ACPI PCI hotplug
+    /// events. ACPI PCI hotplug requires ACPI definitions that are created at
+    /// VM boot time and don't change while the VM is running. Hotplug events
+    /// must then ensure that the device being attached or ejected is
+    /// represented in the ACPI table.
+    ///
+    /// This method must be called only after all devices have been attached to
+    /// PCI bus.
+    pub fn hotplug_topology(&self) -> HotplugTopology {
+        let mut topo = HotplugTopology::new();
+        for (&bus_id, bus_idx) in &self.logical_buses {
+            let bus = &self.buses[bus_idx.0];
+            topo.add_bus(bus_id, bus.slots_hotplug_state());
+        }
+
+        // Add bridges.
+        for (bdf, &downstream_bus_id) in &self.bridges {
+            let bus_id = LogicalBusId(bdf.bus.get());
+            let dev = bdf.location.dev.get() as usize;
+
+            let slots = topo.slots.get_mut(&bus_id).unwrap();
+            slots[dev] = HotplugSlotState::Bridge { downstream_bus_id };
+        }
+        topo
+    }
+
     #[cfg(test)]
     /// Create a basic (bus 0 only) topology for unit tests
     pub(crate) fn new_test(bus0: Bus) -> Arc<Self> {
@@ -161,6 +191,7 @@ impl Topology {
         Arc::new(Self {
             buses: vec![bus0],
             logical_buses,
+            bridges: BTreeMap::new(),
             inner: Mutex::new(inner),
         })
     }
@@ -302,11 +333,15 @@ impl Builder {
             ));
         }
 
-        let topology = Arc::new(Topology {
-            buses,
-            logical_buses,
-            inner: Mutex::new(inner),
-        });
+        let topology =
+            Arc::new(Topology {
+                buses,
+                logical_buses,
+                bridges: BTreeMap::from_iter(self.bridges.iter().map(
+                    |bdesc| (bdesc.attachment_addr, bdesc.downstream_bus_id),
+                )),
+                inner: Mutex::new(inner),
+            });
 
         let bridges = self
             .bridges
@@ -336,6 +371,37 @@ impl Builder {
 pub struct FinishedTopology {
     pub topology: Arc<Topology>,
     pub bridges: Vec<(Bdf, Arc<Bridge>)>,
+}
+
+type BusHotplugSlotState = [HotplugSlotState; SLOTS_PER_BUS];
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum HotplugSlotState {
+    NotHotpluggable,
+    Hotpluggable,
+    Bridge { downstream_bus_id: LogicalBusId },
+}
+
+#[derive(Clone, Debug)]
+pub struct HotplugTopology {
+    slots: BTreeMap<LogicalBusId, BusHotplugSlotState>,
+}
+impl HotplugTopology {
+    pub(crate) fn new() -> Self {
+        Self { slots: BTreeMap::new() }
+    }
+
+    pub(crate) fn add_bus(
+        &mut self,
+        bus_id: LogicalBusId,
+        slots: BusHotplugSlotState,
+    ) {
+        self.slots.insert(bus_id, slots);
+    }
+
+    pub fn slots(&self, bus_id: LogicalBusId) -> Option<&BusHotplugSlotState> {
+        self.slots.get(&bus_id)
+    }
 }
 
 #[cfg(test)]

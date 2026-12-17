@@ -1134,6 +1134,7 @@ fn generate_acpi_tables(
         num_cpus,
         pci_window_32,
         pci_window_64: fwcfg::formats::PciWindow::empty(),
+        pci_hotplug_topology: None,
         dsdt_generators: &generators,
         device_metadata,
     };

@@ -37,7 +37,7 @@ use propolis::hw::bhyve::BhyveHpet;
 use propolis::hw::chipset::{i440fx, Chipset};
 use propolis::hw::ibmpc;
 use propolis::hw::pci;
-use propolis::hw::pci::topology::PciTopologyError;
+use propolis::hw::pci::topology::{HotplugTopology, PciTopologyError};
 use propolis::hw::ps2::ctrl::PS2Ctrl;
 use propolis::hw::qemu::pvpanic::QemuPvpanic;
 use propolis::hw::qemu::{
@@ -194,6 +194,9 @@ pub struct RegisteredChipset {
 impl RegisteredChipset {
     pub fn pci_attach(&self, bdf: pci::Bdf, dev: Arc<dyn pci::Endpoint>) {
         self.chipset.pci_attach(bdf, dev, self.isa.route_lintr(bdf));
+    }
+    pub fn pci_hotplug_topology(&self) -> HotplugTopology {
+        self.chipset.pci_hotplug_topology()
     }
     pub fn irq_pin(&self, irq: u8) -> Option<Box<dyn intr_pins::IntrPin>> {
         self.isa.irq_pin(irq)
@@ -1493,6 +1496,7 @@ impl MachineInitializer<'_> {
         &self,
         acpi_variant: acpi::AcpiVariant,
         cpus: u8,
+        pci_hotplug_topology: Option<&HotplugTopology>,
     ) -> Result<fwcfg::formats::AcpiTables, MachineInitError> {
         let (lowmem, _) = get_spec_guest_ram_limits(self.spec);
         let generators: Vec<_> = self
@@ -1519,6 +1523,7 @@ impl MachineInitializer<'_> {
             num_cpus: cpus,
             pci_window_32,
             pci_window_64: fwcfg::formats::PciWindow::empty(),
+            pci_hotplug_topology,
             dsdt_generators: &generators,
             device_metadata: &self.device_metadata,
         };
@@ -1535,6 +1540,7 @@ impl MachineInitializer<'_> {
         cpus: u8,
         bootrom_version: &Option<String>,
         acpi_variant: acpi::AcpiVariant,
+        pci_hotplug_topology: Option<&HotplugTopology>,
     ) -> Result<Arc<ramfb::RamFb>, MachineInitError> {
         let fwcfg = fwcfg::FwCfg::new();
         fwcfg
@@ -1573,7 +1579,11 @@ impl MachineInitializer<'_> {
             .insert_named("etc/e820", e820_entry)
             .map_err(|e| MachineInitError::FwcfgInsertFailed("e820", e))?;
 
-        let acpi_entries = self.generate_acpi_tables(acpi_variant, cpus)?;
+        let acpi_entries = self.generate_acpi_tables(
+            acpi_variant,
+            cpus,
+            pci_hotplug_topology,
+        )?;
         fwcfg.insert_named("etc/acpi/tables", acpi_entries.tables).map_err(
             |e| MachineInitError::FwcfgInsertFailed("acpi/tables", e),
         )?;
