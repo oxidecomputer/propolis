@@ -116,7 +116,7 @@ pub enum MachineInitError {
 
     #[error("failed to start attestation server")]
     AttestationServer(
-        #[from] propolis::attestation::server::NewAttestationSockError,
+        #[source] Box<propolis::attestation::server::NewAttestationSockError>,
     ),
 
     #[cfg(feature = "falcon")]
@@ -561,7 +561,10 @@ impl MachineInitializer<'_> {
                     self.log.new(slog::o!("component" => "attestation-server")),
                     cfg.sled_agent_addr,
                 )
-                .await?;
+                .await
+                .map_err(|e| {
+                    MachineInitError::AttestationServer(Box::new(e))
+                })?;
                 return Ok(Some(attest));
             }
         } else {
