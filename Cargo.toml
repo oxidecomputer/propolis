@@ -97,8 +97,12 @@ crucible = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c0
 crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
 
 # Attestation
-dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "54fcf30a2252b26b5c7cd3c931e13bd4cfd2184a" }
-oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "54fcf30a2252b26b5c7cd3c931e13bd4cfd2184a", features = ["sled-agent"] }
+#
+# N.B. that `oxide-rot` and `vm-attest`'s default features enable `hiffy`
+# support, for talking to the SP directly rather than via sled-agent, which
+# Propolis doesn't use. Keep these disabled to avoid pulling in a bunch of
+# unnecessary dependencies, such as libusb.
+oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "54fcf30a2252b26b5c7cd3c931e13bd4cfd2184a", default-features = false, features = ["sled-agent"] }
 helios-rot = { git = "https://github.com/oxidecomputer/helios-rot", rev = "841ed5974e79c99146dd43da86e3a71013f8c771", features = ["sled-agent"] }
 vm-attest = { git = "https://github.com/oxidecomputer/vm-attest", rev = "029577a05c34d5b6529bea06e96b3fe5461493c2", default-features = false }
 
