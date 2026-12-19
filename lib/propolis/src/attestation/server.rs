@@ -13,8 +13,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex as TokioMutex};
 use tokio::task::JoinHandle;
 
-use dice_verifier::sled_agent::AttestSledAgent;
-use dice_verifier::Attest;
+use helios_rot::sled_agent::HeliosRotSledAgent;
+use helios_rot::DynHeliosRot;
+
+use oxide_rot::sled_agent::OxideRotSledAgent;
+use oxide_rot::OxideRot;
 
 use vm_attest::VmInstanceConf;
 
@@ -227,6 +230,12 @@ impl AttestationSock {
             };
 
             let response = match request {
+                vm_attest::Request::Attest2(q) => {
+                    todo!(
+                        "hi this is eliza in post-production, you're probably \
+                         wondering how i got here *record scrattch*"
+                    )
+                }
                 vm_attest::Request::Attest(q) => {
                     slog::debug!(log, "qualifying data received: {q:?}");
 
@@ -310,11 +319,19 @@ impl AttestationSock {
     ) {
         info!(log, "attestation server running");
 
-        // Attestation requests get to the RoT via sled-agent API endpoints.
-        let ox_attest: Box<dyn Attest + Send + Sync> =
-            Box::new(AttestSledAgent::new(sa_addr, &log));
-        let rot =
-            Arc::new(TokioMutex::new(vm_attest::VmInstanceRot::new(ox_attest)));
+        // Attestation requests get to the RoTs via sled-agent API endpoints.
+        //
+        // TODO(eliza): it's a little bit of a bummer that the two RoT here
+        // can't be constructed with clones of the same `SledAgentClient`, and
+        // instead construct their own separate clients internally. Would be
+        // nice to have one shared connection pool for both RoT clients...
+        let oxide_rot: Box<dyn OxideRot + Send + Sync> =
+            Box::new(OxideRot::new(sa_addr, &log));
+        let helios_rot: Box<dyn DynHeliosRot + 'static> =
+            Box::new(HeliosRotSledAgent::new(sa_addr, &log));
+        let rot = Arc::new(TokioMutex::new(vm_attest::VmInstanceRot::new(
+            helios_rot, ox_attest,
+        )));
 
         let vm_conf = Arc::new(Mutex::new(None));
 
