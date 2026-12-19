@@ -91,7 +91,8 @@ fn inject_brand_string(cpuid: &mut CpuidSet) {
         ext_leaf_0.eax
     );
 
-    let chunks = BRAND_STRING.chunks_exact(4);
+    let chunks = BRAND_STRING.as_chunks::<4>();
+    assert_eq!(chunks.1.len(), 0);
     let mut ext_leaf_2 = CpuidValues::default();
     let mut ext_leaf_3 = CpuidValues::default();
     let mut ext_leaf_4 = CpuidValues::default();
@@ -100,8 +101,8 @@ fn inject_brand_string(cpuid: &mut CpuidSet) {
         .chain(ext_leaf_3.iter_mut())
         .chain(ext_leaf_4.iter_mut());
 
-    for (chunk, dst) in chunks.zip(dst) {
-        *dst = u32::from_le_bytes(chunk.try_into().unwrap());
+    for (chunk, dst) in chunks.0.iter().zip(dst) {
+        *dst = u32::from_le_bytes(*chunk);
     }
 
     cpuid.insert(CpuidIdent::leaf(0x8000_0002), ext_leaf_2).unwrap();

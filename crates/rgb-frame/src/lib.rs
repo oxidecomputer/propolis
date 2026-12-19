@@ -125,7 +125,7 @@ impl Frame {
         }
 
         // TODO: rub some SIMD on this, when possible
-        for pixel in self.data.chunks_exact_mut(4) {
+        for pixel in self.data.as_chunks_mut::<4>().0 {
             let red = pixel[source_rgba.0];
             let green = pixel[source_rgba.1];
             let blue = pixel[source_rgba.2];

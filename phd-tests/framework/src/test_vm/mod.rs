@@ -51,7 +51,7 @@ use tracing::{debug, error, info, info_span, instrument, warn, Instrument};
 use uuid::Uuid;
 
 type PropolisClientError =
-    propolis_client::Error<propolis_client::types::Error>;
+    Box<propolis_client::Error<propolis_client::types::Error>>;
 type PropolisClientResult<T> = StdResult<ResponseValue<T>, PropolisClientError>;
 
 pub(crate) mod config;
@@ -602,7 +602,12 @@ impl TestVm {
         state: InstanceStateRequested,
     ) -> PropolisClientResult<()> {
         info!(?state, "Requesting instance state change");
-        self.client.instance_state_put().body(state).send().await
+        self.client
+            .instance_state_put()
+            .body(state)
+            .send()
+            .await
+            .map_err(Box::new)
     }
 
     /// Issues a Propolis client `instance_get` request.
@@ -1159,7 +1164,7 @@ impl Drop for TestVm {
             "TestVm should always have a valid server until it's dropped",
         );
 
-        let disks: Vec<_> = self.vm_spec().disk_handles.drain(..).collect();
+        let disks: Vec<_> = std::mem::take(&mut self.vm_spec().disk_handles);
 
         let manual_stop_opt = self.manual_stop.take();
         let vm_name = self.vm_spec().vm_name.to_owned();
