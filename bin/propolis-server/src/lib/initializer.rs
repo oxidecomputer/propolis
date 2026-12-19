@@ -115,7 +115,9 @@ pub enum MachineInitError {
     CpuidSpecializationFailed(i32, #[source] propolis::cpuid::SpecializeError),
 
     #[error("failed to start attestation server")]
-    AttestationServer(#[source] std::io::Error),
+    AttestationServer(
+        #[from] propolis::attestation::server::NewAttestationSockError,
+    ),
 
     #[cfg(feature = "falcon")]
     #[error("softnpu p9 device missing")]
@@ -559,8 +561,7 @@ impl MachineInitializer<'_> {
                     self.log.new(slog::o!("component" => "attestation-server")),
                     cfg.sled_agent_addr,
                 )
-                .await
-                .map_err(MachineInitError::AttestationServer)?;
+                .await?;
                 return Ok(Some(attest));
             }
         } else {
