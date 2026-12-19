@@ -96,3 +96,6 @@ falcon = ["propolis/falcon"]
 # code supporting failure injection to avoid the risk of somehow injecting
 # failures into a real system not under test.
 failure-injection = []
+
+# TODO(luiz): remove once hotplug is done.
+hotplug = ["propolis/hotplug"]

@@ -16,7 +16,7 @@ use crate::hw::ids::pci::{
     PIIX4_HB_SUB_DEV_ID, PIIX4_PM_DEV_ID, PIIX4_PM_SUB_DEV_ID, VENDOR_INTEL,
     VENDOR_OXIDE,
 };
-use crate::hw::pci::topology::{LogicalBusId, RoutedBusId};
+use crate::hw::pci::topology::{HotplugTopology, LogicalBusId, RoutedBusId};
 use crate::hw::pci::{
     self, Bdf, INTxPinID, LintrCfg, PcieCfgDecoder, PioCfgDecoder,
 };
@@ -301,6 +301,9 @@ impl Chipset for I440FxHostBridge {
                 lintr_cfg,
             )
             .unwrap();
+    }
+    fn pci_hotplug_topology(&self) -> HotplugTopology {
+        self.pci_topology.hotplug_topology()
     }
     fn power_pin(&self) -> Arc<dyn IntrPin> {
         self.pin_power.clone()

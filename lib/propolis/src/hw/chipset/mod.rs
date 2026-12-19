@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::hw::pci::topology::HotplugTopology;
 use crate::hw::pci::{Bdf, Endpoint, LintrCfg};
 use crate::intr_pins::IntrPin;
 
@@ -16,6 +17,7 @@ pub trait Chipset: Send + Sync {
         dev: Arc<dyn Endpoint>,
         lintr_cfg: Option<LintrCfg>,
     );
+    fn pci_hotplug_topology(&self) -> HotplugTopology;
     fn power_pin(&self) -> Arc<dyn IntrPin>;
     fn reset_pin(&self) -> Arc<dyn IntrPin>;
 }

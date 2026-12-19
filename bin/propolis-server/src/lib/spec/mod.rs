@@ -205,6 +205,9 @@ pub(crate) struct Board {
 
     // XXX: expose via the API once more variants are implemented.
     pub acpi_variant: AcpiVariant,
+
+    // TODO(luiz): expose via the API once hotplug is done.
+    pub enable_hotplug: bool,
 }
 
 impl Default for Board {
@@ -215,6 +218,7 @@ impl Default for Board {
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
             guest_hv_interface: GuestHypervisorInterface::Bhyve,
             acpi_variant: AcpiVariant::V0,
+            enable_hotplug: true,
         }
     }
 }

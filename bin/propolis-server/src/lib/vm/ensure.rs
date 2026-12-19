@@ -578,10 +578,16 @@ async fn initialize_vm_objects(
         .initialize_storage_devices(&chipset, options.nexus_client.clone())
         .await?;
 
+    let pci_hp_topology = if spec.board.enable_hotplug {
+        Some(chipset.pci_hotplug_topology())
+    } else {
+        None
+    };
     let ramfb = init.initialize_fwcfg(
         spec.board.cpus,
         &options.bootrom_version,
         spec.board.acpi_variant,
+        pci_hp_topology.as_ref(),
     )?;
 
     // If we have a VM RoT, that RoT needs to be able to collect some

@@ -113,6 +113,10 @@ impl SpecBuilder {
                     chipset: board.chipset,
                     guest_hv_interface: board.guest_hv_interface,
                     acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
+                    #[cfg(not(feature = "hotplug"))]
+                    enable_hotplug: false,
+                    #[cfg(feature = "hotplug")]
+                    enable_hotplug: true,
                 },
                 cpuid,
                 ..Default::default()
@@ -422,6 +426,7 @@ mod test {
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
             guest_hv_interface: GuestHypervisorInterface::Bhyve,
             acpi_variant: propolis::firmware::acpi::AcpiVariant::V0,
+            enable_hotplug: true,
         };
 
         SpecBuilder {
