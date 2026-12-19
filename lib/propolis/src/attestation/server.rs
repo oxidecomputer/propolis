@@ -228,52 +228,67 @@ impl AttestationSock {
                     break;
                 }
             };
+            let (version, q) = match &request {
+                vm_attest::Request::Attest2(q) => (2, q),
+                vm_attest::Request::Attest(q) => (1, q),
+            };
+            slog::debug!(
+                log,
+                "qualifying data received: {q:?}";
+                "attest_version" => version,
+            );
 
-            let response = match request {
-                vm_attest::Request::Attest2(q) => {
-                    todo!(
-                        "hi this is eliza in post-production, you're probably \
-                         wondering how i got here *record scrattch*"
-                    )
-                }
-                vm_attest::Request::Attest(q) => {
-                    slog::debug!(log, "qualifying data received: {q:?}");
+            let conf = {
+                let guard = vm_conf.lock().unwrap();
+                guard.to_owned()
+            };
 
-                    let conf = {
-                        let guard = vm_conf.lock().unwrap();
-                        guard.to_owned()
-                    };
+            let response = match conf {
+                Some(conf) => {
+                    info!(
+                        log,
+                        "vm conf is ready = {conf:?}";
+                        "attest_version" => version,
+                    );
 
-                    match conf {
-                        Some(conf) => {
-                            info!(log, "vm conf is ready = {:?}", conf);
-
-                            let rot_guard = rot.lock().await;
-
-                            match rot_guard.attest(&conf, &q).await {
-                                Ok(a) => vm_attest::Response::Attest(a),
-                                Err(e) => {
-                                    vm_attest::Response::Error(e.to_string())
-                                }
-                            }
-                        }
-
-                        // The VM conf isn't ready yet.
-                        None => {
-                            info!(log, "vm conf is NOT ready");
-                            let response = vm_attest::Response::Error(
-                                "VmInstanceConf not ready".to_string(),
-                            );
-                            response
-                        }
+                    let rot_guard = rot.lock().await;
+                    match request {
+                        vm_attest::Request::Attest2(q) => rot_guard
+                            .attest2(&conf, &q)
+                            .await
+                            .map(vm_attest::Response::Attest2),
+                        vm_attest::Request::Attest(q) => rot_guard
+                            .attest(&conf, &q)
+                            .await
+                            .map(vm_attest::Response::Attest),
                     }
+                    .unwrap_or_else(|e| {
+                        vm_attest::Response::Error(e.to_string())
+                    })
+                }
+
+                // The VM conf isn't ready yet.
+                None => {
+                    info!(
+                        log,
+                        "vm conf is NOT ready";
+                        "attest_version" => version,
+                    );
+                    let response = vm_attest::Response::Error(
+                        "VmInstanceConf not ready".to_string(),
+                    );
+                    response
                 }
             };
 
             let mut response = serde_json::to_string(&response)?;
             response.push('\n');
 
-            slog::debug!(log, "sending response: {response}");
+            slog::debug!(
+                log,
+                "sending response: {response}",
+                "attest_version" => version,
+            );
             writer.write_all(response.as_bytes()).await?;
             msg.clear();
         }
@@ -330,7 +345,7 @@ impl AttestationSock {
         let helios_rot: Box<dyn DynHeliosRot + 'static> =
             Box::new(HeliosRotSledAgent::new(sa_addr, &log));
         let rot = Arc::new(TokioMutex::new(vm_attest::VmInstanceRot::new(
-            helios_rot, ox_attest,
+            helios_rot, oxide_rot,
         )));
 
         let vm_conf = Arc::new(Mutex::new(None));

@@ -46,6 +46,8 @@ async-trait.workspace = true
 iddqd.workspace = true
 nix.workspace = true
 vm-attest.workspace = true
+oxide-rot.workspace = true
+helios-rot.workspace = true
 itertools.workspace = true
 
 # falcon
