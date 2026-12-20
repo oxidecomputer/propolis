@@ -13,8 +13,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex as TokioMutex};
 use tokio::task::JoinHandle;
 
-use dice_verifier::sled_agent::AttestSledAgent;
-use dice_verifier::Attest;
+use helios_rot::DynHeliosRot;
+use helios_rot::HeliosRotSledAgent;
+use helios_rot::HeliosRotSledAgentError;
+
+use oxide_rot::sled_agent::OxideRotSledAgent;
+use oxide_rot::OxideRot;
+use oxide_rot::OxideRotError;
 
 use vm_attest::VmInstanceConf;
 
@@ -59,6 +64,17 @@ pub struct AttestationSockInit {
     vm_conf_send: oneshot::Sender<VmInstanceConf>,
     vm_instance_conf: vm_attest::VmInstanceConf,
     boot_backend_ref: Option<boot_digest::Backend>,
+}
+
+/// Errors returned by [`AttestationSock::new`].
+#[derive(Debug, thiserror::Error)]
+pub enum NewAttestationSockError {
+    #[error("failed to bind {ATTESTATION_ADDR}")]
+    Bind(#[source] io::Error),
+    #[error("failed to initialize Oxide RoT")]
+    OxideRot(#[from] OxideRotError),
+    #[error("failed to initialize Helios RoT")]
+    HeliosRot(#[from] HeliosRotSledAgentError),
 }
 
 impl AttestationSockInit {
@@ -107,25 +123,38 @@ impl AttestationSockInit {
 }
 
 impl AttestationSock {
-    pub async fn new(log: Logger, sa_addr: SocketAddrV6) -> io::Result<Self> {
-        info!(log, "attestation server created (sled-agent addr {:?}", sa_addr);
-
-        let listener = TcpListener::bind(ATTESTATION_ADDR).await?;
+    pub async fn new(
+        log: Logger,
+        sa_addr: SocketAddrV6,
+    ) -> Result<Self, NewAttestationSockError> {
+        let listener = TcpListener::bind(ATTESTATION_ADDR)
+            .await
+            .map_err(NewAttestationSockError::Bind)?;
         let (vm_conf_send, vm_conf_recv) =
             oneshot::channel::<vm_attest::VmInstanceConf>();
         let (hup_send, hup_recv) = oneshot::channel::<()>();
 
+        // Attestation requests get to the RoTs via sled-agent API endpoints.
+        //
+        // TODO(eliza): it's a little bit of a bummer that the two RoT here
+        // can't be constructed with clones of the same `SledAgentClient`, and
+        // instead construct their own separate clients internally. Would be
+        // nice to have one shared connection pool for both RoT clients...
+        let rot = {
+            let oxide_rot: Box<dyn OxideRot + Send + Sync> =
+                Box::new(OxideRotSledAgent::new(sa_addr, &log)?);
+            let helios_rot: Box<dyn DynHeliosRot + 'static> =
+                Box::new(HeliosRotSledAgent::new(sa_addr, &log)?);
+            vm_attest::VmInstanceRot::new(helios_rot, oxide_rot)
+        };
+
+        info!(log, "attestation server created (sled-agent addr {:?}", sa_addr);
+
         let attest_init_log = log.new(o!("component" => "attestation-server"));
         let attest_log_clone = attest_init_log.clone();
         let join_hdl = tokio::spawn(async move {
-            Self::run(
-                attest_log_clone,
-                listener,
-                vm_conf_recv,
-                hup_recv,
-                sa_addr,
-            )
-            .await;
+            Self::run(attest_log_clone, listener, vm_conf_recv, hup_recv, rot)
+                .await;
         });
         let attestation_sock = Self {
             log: attest_init_log,
@@ -225,46 +254,67 @@ impl AttestationSock {
                     break;
                 }
             };
+            let (version, q) = match &request {
+                vm_attest::Request::Attest2(q) => (2, q),
+                vm_attest::Request::Attest(q) => (1, q),
+            };
+            slog::debug!(
+                log,
+                "qualifying data received: {q:?}";
+                "attest_version" => version,
+            );
 
-            let response = match request {
-                vm_attest::Request::Attest(q) => {
-                    slog::debug!(log, "qualifying data received: {q:?}");
+            let conf = {
+                let guard = vm_conf.lock().unwrap();
+                guard.to_owned()
+            };
 
-                    let conf = {
-                        let guard = vm_conf.lock().unwrap();
-                        guard.to_owned()
-                    };
+            let response = match conf {
+                Some(conf) => {
+                    info!(
+                        log,
+                        "vm conf is ready = {conf:?}";
+                        "attest_version" => version,
+                    );
 
-                    match conf {
-                        Some(conf) => {
-                            info!(log, "vm conf is ready = {:?}", conf);
-
-                            let rot_guard = rot.lock().await;
-
-                            match rot_guard.attest(&conf, &q).await {
-                                Ok(a) => vm_attest::Response::Attest(a),
-                                Err(e) => {
-                                    vm_attest::Response::Error(e.to_string())
-                                }
-                            }
-                        }
-
-                        // The VM conf isn't ready yet.
-                        None => {
-                            info!(log, "vm conf is NOT ready");
-                            let response = vm_attest::Response::Error(
-                                "VmInstanceConf not ready".to_string(),
-                            );
-                            response
-                        }
+                    let rot_guard = rot.lock().await;
+                    match request {
+                        vm_attest::Request::Attest2(q) => rot_guard
+                            .attest2(&conf, &q)
+                            .await
+                            .map(vm_attest::Response::Attest2),
+                        vm_attest::Request::Attest(q) => rot_guard
+                            .attest(&conf, &q)
+                            .await
+                            .map(vm_attest::Response::Attest),
                     }
+                    .unwrap_or_else(|e| {
+                        vm_attest::Response::Error(e.to_string())
+                    })
+                }
+
+                // The VM conf isn't ready yet.
+                None => {
+                    info!(
+                        log,
+                        "vm conf is NOT ready";
+                        "attest_version" => version,
+                    );
+                    let response = vm_attest::Response::Error(
+                        "VmInstanceConf not ready".to_string(),
+                    );
+                    response
                 }
             };
 
             let mut response = serde_json::to_string(&response)?;
             response.push('\n');
 
-            slog::debug!(log, "sending response: {response}");
+            slog::debug!(
+                log,
+                "sending response: {response}";
+                "attest_version" => version,
+            );
             writer.write_all(response.as_bytes()).await?;
             msg.clear();
         }
@@ -306,15 +356,11 @@ impl AttestationSock {
         listener: TcpListener,
         vm_conf_recv: oneshot::Receiver<vm_attest::VmInstanceConf>,
         mut hup_recv: oneshot::Receiver<()>,
-        sa_addr: SocketAddrV6,
+        rot: vm_attest::VmInstanceRot,
     ) {
         info!(log, "attestation server running");
 
-        // Attestation requests get to the RoT via sled-agent API endpoints.
-        let ox_attest: Box<dyn Attest + Send + Sync> =
-            Box::new(AttestSledAgent::new(sa_addr, &log));
-        let rot =
-            Arc::new(TokioMutex::new(vm_attest::VmInstanceRot::new(ox_attest)));
+        let rot = Arc::new(TokioMutex::new(rot));
 
         let vm_conf = Arc::new(Mutex::new(None));
 

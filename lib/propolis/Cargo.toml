@@ -11,7 +11,6 @@ bit_field.workspace = true
 bitflags = { workspace = true, features = ["serde"] }
 bitstruct.workspace = true
 byteorder.workspace = true
-dice-verifier.workspace = true
 lazy_static.workspace = true
 thiserror.workspace = true
 bhyve_api.workspace = true
@@ -46,6 +45,8 @@ async-trait.workspace = true
 iddqd.workspace = true
 nix.workspace = true
 vm-attest.workspace = true
+oxide-rot.workspace = true
+helios-rot.workspace = true
 itertools.workspace = true
 
 # falcon
