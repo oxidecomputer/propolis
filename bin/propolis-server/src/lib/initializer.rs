@@ -29,7 +29,9 @@ use propolis::attestation::server::AttestationServerConfig;
 use propolis::attestation::server::AttestationSock;
 use propolis::block;
 use propolis::chardev::{self, BlockingSource, Source};
-use propolis::common::{DeviceMetadataMap, Lifecycle, GB, MB, PAGE_SIZE};
+use propolis::common::{
+    DeviceMetadataMap, Lifecycle, VcpuId, GB, MB, PAGE_SIZE,
+};
 use propolis::enlightenment::Enlightenment;
 use propolis::firmware::{acpi, smbios};
 use propolis::hw::bhyve::BhyveHpet;
@@ -112,7 +114,10 @@ pub enum MachineInitError {
     FwcfgInsertFailed(&'static str, #[source] fwcfg::InsertError),
 
     #[error("failed to specialize CPUID for vcpu {0}")]
-    CpuidSpecializationFailed(i32, #[source] propolis::cpuid::SpecializeError),
+    CpuidSpecializationFailed(
+        VcpuId,
+        #[source] propolis::cpuid::SpecializeError,
+    ),
 
     #[error("failed to start attestation server")]
     AttestationServer(
@@ -159,8 +164,8 @@ pub fn build_instance(
 
     let mut builder = Builder::new(name, create_opts)
         .context("failed to create kernel vmm builder")?
-        .max_cpus(spec.board.cpus)
-        .context("failed to set max cpus")?
+        .apic_id_layout(spec.board.topology.apic_id_layout().clone())
+        .context("failed to set APIC ID layout")?
         .guest_hypervisor_interface(guest_hv_interface)
         .add_mem_region(0, lowmem, "lowmem")
         .context("failed to add low memory region")?
@@ -1339,22 +1344,11 @@ impl MachineInitializer<'_> {
             .and_then(|vals| propolis::cpuid::parse_brand_string(vals).ok())
             .unwrap_or_default();
 
-        // Note that propolis-server checks more than just has_smt, unlike
-        // propolis-standalone.  Before CPU topologies were configurable, Type 4
-        // tables happened to omit HARDWARE_THREAD, even if `has_smt` was set.
-        // Likewise, the core count did not reflect SMT, even if we hoped CPUID
-        // would.  This happened to be fine in an Oxide rack, because the
-        // initial topology also happened to be single (non-SMT) threads
-        // per-socket. Conversely, this was wrong on Intel, where the guest
-        // topology was one socket with SMT, but these details were not
-        // reflected in the SMBIOS Type 4 table.  See `VmTopology::new()` for
-        // more details.
-        //
-        // At some point we will likely alter the meaning of has_smt in specs so
-        // that it can be taken as-is (see Propolis#1265 at the least)
-        let topo = self.spec.board.topology;
-        let core_count = topo.smbios_core_count();
-        let thread_count = topo.smbios_thread_count();
+        // There is (for now) a single Type 4 table describing all vCPUs,
+        // regardless of the socket count.
+        let layout = self.machine.apic_id_layout();
+        let core_count = layout.num_cores();
+        let thread_count = layout.threads_per_package();
 
         let mut smb_type4 = smbios::table::Type4 {
             proc_type: type4::ProcType::Central,
@@ -1373,7 +1367,7 @@ impl MachineInitializer<'_> {
             ..Default::default()
         };
 
-        if topo.smbios_hardware_thread() {
+        if layout.has_smt() {
             smb_type4.proc_characteristics |=
                 type4::Characteristics::HARDWARE_THREAD;
         }
@@ -1522,10 +1516,15 @@ impl MachineInitializer<'_> {
             PCI_MMIO32_END as u64,
         )?;
 
-        let vcpu_ids = self.machine.vcpu_ids();
+        let apic_ids: Vec<u32> = self
+            .machine
+            .apic_id_layout()
+            .vcpu_ids()
+            .map(VcpuId::apic_id)
+            .collect();
         let config = &fwcfg::formats::AcpiConfig {
             acpi_variant,
-            vcpu_ids: &vcpu_ids,
+            vcpu_ids: &apic_ids,
             pci_window_32,
             pci_window_64: fwcfg::formats::PciWindow::empty(),
             dsdt_generators: &generators,
@@ -1618,7 +1617,7 @@ impl MachineInitializer<'_> {
     pub async fn initialize_cpus(&mut self) -> Result<(), MachineInitError> {
         let hv_interface = self.machine.guest_hv_interface.as_ref();
 
-        let topo = self.spec.board.topology;
+        let topo = &self.spec.board.topology;
         info!(self.log, "specializing CPUID for topology"; "topology" => ?topo);
 
         for vcpu in self.machine.vcpus() {

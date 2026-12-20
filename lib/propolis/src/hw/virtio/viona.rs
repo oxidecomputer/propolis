@@ -2103,8 +2103,6 @@ mod test {
             .expect("can set up vmm builder")
             .add_mem_region(0, 64 * MB, "test mem")
             .expect("can add dummy mem region")
-            .max_cpus(1)
-            .expect("can add cpus")
             .finalize()
             .expect("can create test VMM");
         let pci_topology = pci::topology::Builder::new()

@@ -49,7 +49,7 @@ pub enum GetCpuidError {
 /// A handle to a virtual CPU.
 pub struct Vcpu {
     hdl: Arc<VmmHdl>,
-    pub id: i32,
+    pub id: VcpuId,
     pub bus_mmio: Arc<MmioBus>,
     pub bus_pio: Arc<PioBus>,
     pub guest_hv: Arc<dyn Enlightenment>,
@@ -62,7 +62,7 @@ impl Vcpu {
     /// Creates a handle to a virtual CPU.
     pub(crate) fn new(
         hdl: Arc<VmmHdl>,
-        id: i32,
+        id: VcpuId,
         bus_mmio: Arc<MmioBus>,
         bus_pio: Arc<PioBus>,
         guest_hv: Arc<dyn Enlightenment>,
@@ -91,13 +91,8 @@ impl Vcpu {
         })
     }
 
-    /// ID of the virtual CPU.
-    pub fn cpuid(&self) -> i32 {
-        self.id
-    }
-
     pub fn is_bsp(&self) -> bool {
-        self.id == 0
+        self.id == VcpuId::BSP
     }
 
     /// Sets the capabilities of the virtual CPU.
@@ -105,7 +100,7 @@ impl Vcpu {
         // Enable exit-on-HLT so the host CPU does not spin in VM context when
         // the guest enters a HLT instruction.
         let mut cap = bhyve_api::vm_capability {
-            cpuid: self.id,
+            cpuid: self.id.to_raw(),
             captype: bhyve_api::vm_cap_type::VM_CAP_HALT_EXIT as i32,
             capval: 1,
             allcpus: 0,
@@ -116,7 +111,7 @@ impl Vcpu {
     /// Sets the value of a register within the CPU.
     pub fn set_reg(&self, reg: bhyve_api::vm_reg_name, val: u64) -> Result<()> {
         let mut regcmd = bhyve_api::vm_register {
-            cpuid: self.id,
+            cpuid: self.id.to_raw(),
             regnum: reg as i32,
             regval: val,
         };
@@ -130,7 +125,7 @@ impl Vcpu {
     /// Gets the value of a register within the CPU.
     pub fn get_reg(&self, reg: bhyve_api::vm_reg_name) -> Result<u64> {
         let mut regcmd = bhyve_api::vm_register {
-            cpuid: self.id,
+            cpuid: self.id.to_raw(),
             regnum: reg as i32,
             regval: 0,
         };
@@ -151,7 +146,7 @@ impl Vcpu {
         seg: &bhyve_api::seg_desc,
     ) -> Result<()> {
         let mut req = bhyve_api::vm_seg_desc {
-            cpuid: self.id,
+            cpuid: self.id.to_raw(),
             regnum: reg as i32,
             desc: *seg,
         };
@@ -171,7 +166,7 @@ impl Vcpu {
         reg: bhyve_api::vm_reg_name,
     ) -> Result<bhyve_api::seg_desc> {
         let mut req = bhyve_api::vm_seg_desc {
-            cpuid: self.id,
+            cpuid: self.id.to_raw(),
             regnum: reg as i32,
             desc: bhyve_api::seg_desc::default(),
         };
@@ -188,7 +183,7 @@ impl Vcpu {
     /// will be used.
     pub fn set_cpuid(&self, values: CpuidSet) -> Result<()> {
         let mut config = bhyve_api::vm_vcpu_cpuid_config {
-            vvcc_vcpuid: self.id,
+            vvcc_vcpuid: self.id.to_raw(),
             ..Default::default()
         };
         if values.is_empty() {
@@ -218,7 +213,7 @@ impl Vcpu {
     /// will contain no entries.
     pub fn get_cpuid(&self) -> std::result::Result<CpuidSet, GetCpuidError> {
         let mut config = bhyve_api::vm_vcpu_cpuid_config {
-            vvcc_vcpuid: self.id,
+            vvcc_vcpuid: self.id.to_raw(),
             vvcc_nent: 0,
             ..Default::default()
         };
@@ -290,7 +285,7 @@ impl Vcpu {
     /// pending interrupts).
     pub fn reboot_state(&self) -> Result<()> {
         let mut vvr = bhyve_api::vm_vcpu_reset {
-            vcpuid: self.id,
+            vcpuid: self.id.to_raw(),
             kind: bhyve_api::vcpu_reset_kind::VRK_RESET as u32,
         };
 
@@ -304,7 +299,7 @@ impl Vcpu {
     ///
     /// Fails if the CPU has already been activated.
     pub fn activate(&self) -> Result<()> {
-        let mut cpu = self.id;
+        let mut cpu = self.id.to_raw();
 
         unsafe {
             self.hdl.ioctl(bhyve_api::VM_ACTIVATE_CPU, &mut cpu)?;
@@ -319,7 +314,7 @@ impl Vcpu {
         sipi_vector: Option<u8>,
     ) -> Result<()> {
         let mut state = bhyve_api::vm_run_state {
-            vcpuid: self.id,
+            vcpuid: self.id.to_raw(),
             state,
             sipi_vector: sipi_vector.unwrap_or(0),
             ..Default::default()
@@ -332,8 +327,10 @@ impl Vcpu {
 
     /// Get the state of the virtual CPU.
     pub fn get_run_state(&self) -> Result<bhyve_api::vm_run_state> {
-        let mut state =
-            bhyve_api::vm_run_state { vcpuid: self.id, ..Default::default() };
+        let mut state = bhyve_api::vm_run_state {
+            vcpuid: self.id.to_raw(),
+            ..Default::default()
+        };
         unsafe {
             self.hdl.ioctl(bhyve_api::VM_GET_RUN_STATE, &mut state)?;
         }
@@ -355,7 +352,7 @@ impl Vcpu {
         exit_when_consistent: bool,
     ) -> Result<VmExit> {
         let mut exit: bhyve_api::vm_exit = Default::default();
-        let mut entry = entry.to_raw(self.id, &mut exit);
+        let mut entry = entry.to_raw(self.id.to_raw(), &mut exit);
 
         let api_version = self.hdl.api_version()?;
 
@@ -369,9 +366,13 @@ impl Vcpu {
                 // that can be done.
             }
         }
-        probes::vm_entry!(|| self.id as u32);
+        probes::vm_entry!(|| u32::from(self.id));
         let _res = unsafe { self.hdl.ioctl(bhyve_api::VM_RUN, &mut entry)? };
-        probes::vm_exit!(|| (self.id as u32, exit.rip, exit.exitcode as u32));
+        probes::vm_exit!(|| (
+            u32::from(self.id),
+            exit.rip,
+            exit.exitcode as u32
+        ));
 
         Ok(VmExit::parse(&exit, api_version))
     }
@@ -380,15 +381,17 @@ impl Vcpu {
     pub fn barrier(&self) -> Result<()> {
         if self.hdl.api_version()? >= ApiVersion::V16 {
             // Use the official barrier operation, if available
-            self.hdl
-                .ioctl_usize(bhyve_api::VM_VCPU_BARRIER, self.id as usize)?;
+            self.hdl.ioctl_usize(
+                bhyve_api::VM_VCPU_BARRIER,
+                self.id.to_raw() as usize,
+            )?;
         } else {
             // Prior to first-class support for a barrier, just force the vCPU
             // out of guest context by reading %rax.  If the vCPU thread happens
             // to be on its way into VM_RUN, but not already there, this old
             // method can fail to incur a proper exit.
             let mut regcmd = bhyve_api::vm_register {
-                cpuid: self.id,
+                cpuid: self.id.to_raw(),
                 regnum: bhyve_api::vm_reg_name::VM_REG_GUEST_RAX as i32,
                 regval: 0,
             };
@@ -413,13 +416,13 @@ impl Vcpu {
 
     /// Send a Non Maskable Interrupt (NMI) to the vcpu.
     pub fn inject_nmi(&self) -> Result<()> {
-        let mut vm_nmi = bhyve_api::vm_nmi { cpuid: self.cpuid() };
+        let mut vm_nmi = bhyve_api::vm_nmi { cpuid: self.id.to_raw() };
         unsafe { self.hdl.ioctl(bhyve_api::VM_INJECT_NMI, &mut vm_nmi) }
     }
 
     pub fn inject_gp(&self) -> Result<()> {
         let mut vm_excp = bhyve_api::vm_exception {
-            cpuid: self.cpuid(),
+            cpuid: self.id.to_raw(),
             vector: i32::from(bits::IDT_GP),
             error_code: 0,
             error_code_valid: 0,
@@ -469,7 +472,7 @@ impl Vcpu {
                     .ok(),
             },
             VmExitKind::Rdmsr(msr) => {
-                match self.guest_hv.rdmsr(VcpuId::from(self.id), MsrId(msr)) {
+                match self.guest_hv.rdmsr(self.id, MsrId(msr)) {
                     RdmsrOutcome::NotHandled => None,
                     RdmsrOutcome::Handled(val) => {
                         let eax = val & 0xFFFF_FFFF;
@@ -494,11 +497,7 @@ impl Vcpu {
                 }
             }
             VmExitKind::Wrmsr(msr, val) => {
-                match self.guest_hv.wrmsr(
-                    VcpuId::from(self.id),
-                    MsrId(msr),
-                    val,
-                ) {
+                match self.guest_hv.wrmsr(self.id, MsrId(msr), val) {
                     WrmsrOutcome::NotHandled => None,
                     WrmsrOutcome::Handled => Some(VmEntry::Run),
                     WrmsrOutcome::GpException => {
@@ -921,7 +920,7 @@ pub mod migrate {
             let vmm_arch: Vec<bhyve_api::vdi_field_entry_v1> = vcpu
                 .hdl
                 .data_op(bhyve_api::VDC_VMM_ARCH, 1)
-                .for_vcpu(vcpu.id)
+                .for_vcpu(vcpu.id.to_raw())
                 .read_all()?;
 
             // Load all of the pending interrupt/exception state
@@ -999,7 +998,7 @@ pub mod migrate {
             if bhyve_api::api_version()? >= ApiVersion::V10 {
                 vcpu.hdl
                     .data_op(bhyve_api::VDC_VMM_ARCH, 1)
-                    .for_vcpu(vcpu.id)
+                    .for_vcpu(vcpu.id.to_raw())
                     .write_many(&ents)?;
             }
 
@@ -1210,7 +1209,7 @@ pub mod migrate {
             let raw_msrs: Vec<bhyve_api::vdi_field_entry_v1> = vcpu
                 .hdl
                 .data_op(bhyve_api::VDC_MSR, 1)
-                .for_vcpu(vcpu.id)
+                .for_vcpu(vcpu.id.to_raw())
                 .read_all()?;
 
             let mut filtered: Vec<MsrEntry> = raw_msrs
@@ -1248,7 +1247,7 @@ pub mod migrate {
 
             vcpu.hdl
                 .data_op(bhyve_api::VDC_MSR, 1)
-                .for_vcpu(vcpu.id)
+                .for_vcpu(vcpu.id.to_raw())
                 .write_many(&raw_msrs)?;
 
             Ok(())
@@ -1268,7 +1267,7 @@ pub mod migrate {
             fpu.resize_with(len, u8::default);
 
             let mut fpu_req = bhyve_api::vm_fpu_state {
-                vcpuid: vcpu.cpuid(),
+                vcpuid: vcpu.id.to_raw(),
                 buf: fpu.as_mut_ptr() as *mut libc::c_void,
                 len: fpu_area_desc.vfd_req_size,
             };
@@ -1281,7 +1280,7 @@ pub mod migrate {
 
         fn write(mut self, vcpu: &Vcpu) -> Result<()> {
             let mut fpu_req = bhyve_api::vm_fpu_state {
-                vcpuid: vcpu.cpuid(),
+                vcpuid: vcpu.id.to_raw(),
                 buf: self.blob.as_mut_ptr() as *mut _,
                 len: self.blob.len().try_into().map_err(|_| {
                     io::Error::new(
@@ -1301,7 +1300,7 @@ pub mod migrate {
             let mut vdi = vcpu
                 .hdl
                 .data_op(bhyve_api::VDC_LAPIC, 1)
-                .for_vcpu(vcpu.id)
+                .for_vcpu(vcpu.id.to_raw())
                 .read::<bhyve_api::vdi_lapic_v1>()?;
 
             // A timer target without a value in ICR is nonsensical
@@ -1331,7 +1330,7 @@ pub mod migrate {
 
             vcpu.hdl
                 .data_op(bhyve_api::VDC_LAPIC, 1)
-                .for_vcpu(vcpu.id)
+                .for_vcpu(vcpu.id.to_raw())
                 .write::<bhyve_api::vdi_lapic_v1>(&self.into())?;
 
             Ok(())
@@ -1342,7 +1341,7 @@ pub mod migrate {
             let vdi = vcpu
                 .hdl
                 .data_op(bhyve_api::VDC_PMU_AMD, 1)
-                .for_vcpu(vcpu.id)
+                .for_vcpu(vcpu.id.to_raw())
                 .read::<bhyve_api::vdi_pmu_amd_v1>()?;
 
             Ok(vdi.into())
@@ -1351,7 +1350,7 @@ pub mod migrate {
         fn write(self, vcpu: &Vcpu) -> Result<()> {
             vcpu.hdl
                 .data_op(bhyve_api::VDC_PMU_AMD, 1)
-                .for_vcpu(vcpu.id)
+                .for_vcpu(vcpu.id.to_raw())
                 .write::<bhyve_api::vdi_pmu_amd_v1>(&self.into())?;
 
             Ok(())
