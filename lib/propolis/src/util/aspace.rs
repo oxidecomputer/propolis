@@ -315,7 +315,7 @@ mod test {
     }
     #[test]
     fn create_max() {
-        let _s: ASpace<u32> = ASpace::new(0, usize::max_value());
+        let _s: ASpace<u32> = ASpace::new(0, usize::MAX);
     }
     #[test]
     fn create_normal() {

@@ -74,7 +74,7 @@ pub(crate) trait SerialConsoleStreamBuilder: Send {
         &mut self,
         address: SocketAddr,
         offset: WSClientOffset,
-    ) -> Result<Box<dyn SerialConsoleStream>, WSError>;
+    ) -> Result<Box<dyn SerialConsoleStream>, Box<WSError>>;
 }
 
 /// A serial console builder that uses a Propolis client to build the
@@ -95,7 +95,7 @@ impl SerialConsoleStreamBuilder for PropolisSerialBuilder {
         &mut self,
         address: SocketAddr,
         offset: WSClientOffset,
-    ) -> Result<Box<dyn SerialConsoleStream>, WSError> {
+    ) -> Result<Box<dyn SerialConsoleStream>, Box<WSError>> {
         let client = PropolisClient::new(&format!("http://{address}"))
             .map_err(|e| WSError::Io(std::io::Error::other(e)))?;
         let mut req = client.instance_serial();
@@ -113,9 +113,9 @@ impl SerialConsoleStreamBuilder for PropolisSerialBuilder {
             .send()
             .await
             .map_err(|e| {
-                WSError::Http(http::Response::new(Some(
+                Box::new(WSError::Http(http::Response::new(Some(
                     e.to_string().into_bytes(),
-                )))
+                ))))
             })?
             .into_inner();
 
@@ -158,17 +158,17 @@ impl<St: SerialConsoleStream + 'static> SerialConsoleStreamBuilder
         // offset is currently unused by this builder. Worth testing in
         // the future.
         _offset: WSClientOffset,
-    ) -> Result<Box<dyn SerialConsoleStream>, WSError> {
+    ) -> Result<Box<dyn SerialConsoleStream>, Box<WSError>> {
         if let Some((delay, stream)) =
             self.client_conns_and_delays.remove(&address)
         {
             tokio::time::sleep(delay).await;
             Ok(Box::new(stream))
         } else {
-            Err(WSError::Http(http::Response::new(Some(
+            Err(Box::new(WSError::Http(http::Response::new(Some(
                 format!("no duplex connection found for address {address}")
                     .into_bytes(),
-            ))))
+            )))))
         }
     }
 }
@@ -204,7 +204,7 @@ impl InstanceSerialConsoleHelper {
         address: SocketAddr,
         offset: WSClientOffset,
         log: Option<Logger>,
-    ) -> Result<Self, WSError> {
+    ) -> Result<Self, Box<WSError>> {
         let stream_builder = PropolisSerialBuilder::new();
         Self::new_with_builder(stream_builder, address, offset, log).await
     }
@@ -219,7 +219,7 @@ impl InstanceSerialConsoleHelper {
         address: SocketAddr,
         offset: WSClientOffset,
         log: Option<Logger>,
-    ) -> Result<Self, WSError> {
+    ) -> Result<Self, Box<WSError>> {
         let stream_builder = TestSerialBuilder::new(
             connections
                 .into_iter()
@@ -240,7 +240,7 @@ impl InstanceSerialConsoleHelper {
         address: SocketAddr,
         offset: WSClientOffset,
         log: Option<Logger>,
-    ) -> Result<Self, WSError> {
+    ) -> Result<Self, Box<WSError>> {
         let stream_builder = TestSerialBuilder::new(connections);
         Self::new_with_builder(stream_builder, address, offset, log).await
     }
@@ -251,7 +251,7 @@ impl InstanceSerialConsoleHelper {
         address: SocketAddr,
         offset: WSClientOffset,
         log: Option<Logger>,
-    ) -> Result<Self, WSError> {
+    ) -> Result<Self, Box<WSError>> {
         let stream = stream_builder.build(address, offset).await?;
         let ws_stream =
             WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
@@ -389,7 +389,7 @@ impl InstanceSerialConsoleMessage<'_> {
     ///   afterwards.
     /// - Buffer messages received during migration on the server rather
     ///   than the client.
-    pub async fn process(self) -> Result<WSMessage, WSError> {
+    pub async fn process(self) -> Result<WSMessage, Box<WSError>> {
         if let WSMessage::Text(json) = &self.message {
             match serde_json::from_str(json) {
                 Ok(InstanceSerialConsoleControlMessage::Migrating {
@@ -493,7 +493,7 @@ mod test {
         server.send(sent).await.unwrap();
         let received =
             client.recv().await.unwrap().unwrap().process().await.unwrap_err();
-        assert!(matches!(received, WSError::Http(_)));
+        assert!(matches!(*received, WSError::Http(_)));
     }
 
     // start_paused = true means that the durations passed in are used to

@@ -50,7 +50,7 @@ pub enum SerialTaskError {
     Upgrade(#[from] hyper::Error),
 
     #[error("WebSocket Error: {0}")]
-    WebSocket(#[from] tungstenite::Error),
+    WebSocket(#[from] Box<tungstenite::Error>),
 
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
