@@ -30,11 +30,19 @@ impl Default for VmExit {
     }
 }
 impl VmExit {
-    pub fn parse(exit: &vm_exit, api_version: u32) -> Self {
+    /// Translate a kernel-provided `struct vm_exit` to "Rust-y" bindings for
+    /// the rest of the VMM.
+    ///
+    /// # Safety
+    ///
+    /// Callers must ensure that `exit` either is the `struct vm_exit` resulting
+    /// from a VM_RUN, or is constructed in a manner consistent with the
+    /// kernel's procedure in populating a `struct vm_exit`.
+    pub unsafe fn parse(exit: &vm_exit, api_version: u32) -> Self {
         VmExit {
             rip: exit.rip,
             inst_len: exit.inst_length as u8,
-            kind: VmExitKind::parse(exit, api_version),
+            kind: unsafe { VmExitKind::parse(exit, api_version) },
         }
     }
 }
@@ -206,7 +214,15 @@ impl VmExitKind {
     }
 }
 impl VmExitKind {
-    pub fn parse(exit: &vm_exit, api_version: u32) -> Self {
+    /// Translate the reason for a VM exit to "Rust-y" bindings for the rest of
+    /// the VMM.
+    ///
+    /// # Safety
+    ///
+    /// Callers must ensure that `exit` either is the `struct vm_exit` resulting
+    /// from a VM_RUN, or is constructed in a manner consistent with the
+    /// kernel's procedure in populating a `struct vm_exit`.
+    pub unsafe fn parse(exit: &vm_exit, api_version: u32) -> Self {
         let code = match vm_exitcode::from_repr(exit.exitcode) {
             None => return VmExitKind::Unknown(exit.exitcode),
             Some(c) => c,

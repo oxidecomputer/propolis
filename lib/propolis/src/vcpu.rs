@@ -373,7 +373,9 @@ impl Vcpu {
         let _res = unsafe { self.hdl.ioctl(bhyve_api::VM_RUN, &mut entry)? };
         probes::vm_exit!(|| (self.id as u32, exit.rip, exit.exitcode as u32));
 
-        Ok(VmExit::parse(&exit, api_version))
+        // Safety: `exit` is populated by the kernel via its inclusion in `entry`.
+        let exit = unsafe { VmExit::parse(&exit, api_version) };
+        Ok(exit)
     }
 
     /// Issue a "barrier" for the vCPU, forcing an exit from guest context
