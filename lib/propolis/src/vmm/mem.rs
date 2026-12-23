@@ -550,10 +550,9 @@ impl SubMapping<'_> {
 
         // Safety:
         // - typed must be valid for reads: `check_read_access()` succeeded
-        // - typed must point to a properly initialized value of T: always true
-        //     because we require `T: FromBytes`. `zerocopy::FromBytes` happens
-        //     to have the same concerns as us - that T is valid for all bit
-        //     patterns.
+        // - typed must point to a properly initialized value of T: the bounds
+        //     check above passed, and all bit patterns are valid T because we
+        //     require T: FromBytes`.
         Ok(unsafe { typed.read_unaligned() })
     }
 
@@ -668,6 +667,13 @@ impl SubMapping<'_> {
     pub fn write<T: Copy + IntoBytes>(&self, value: &T) -> Result<()> {
         self.check_write_access()?;
         let typed = self.ptr.as_ptr() as *mut T;
+        if self.len < std::mem::size_of::<T>() {
+            return Err(Error::new(ErrorKind::InvalidData, "Buffer too small"));
+        }
+
+        // Safety
+        // - typed must be valid for writes: `check_write_access()` succeeded
+        // - typed references size_of<T> bytes: bounds check above passed.
         unsafe {
             typed.write_unaligned(*value);
         }
