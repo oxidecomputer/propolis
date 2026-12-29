@@ -108,6 +108,9 @@ pub enum MachineInitError {
     #[error("failed to generate ACPI tables: {0}")]
     AcpiTableError(#[from] fwcfg::formats::AcpiTablesError),
 
+    #[error("failed to generate SMBIOS tables: {0}")]
+    SmbiosTableError(#[from] smbios::TableError),
+
     #[error("failed to insert {0} fwcfg entry")]
     FwcfgInsertFailed(&'static str, #[source] fwcfg::InsertError),
 
@@ -1407,12 +1410,12 @@ impl MachineInitializer<'_> {
         // collection to start with.  Should further requirements arise, we may
         // expand on it.
         let mut smb_tables = smbios::Tables::new(0x7f00.into());
-        smb_tables.add(0x0000.into(), &smb_type0).unwrap();
-        smb_tables.add(0x0100.into(), &smb_type1).unwrap();
-        smb_tables.add(0x0300.into(), &smb_type4).unwrap();
-        smb_tables.add(phys_mem_array_handle, &smb_type16).unwrap();
-        smb_tables.add(0x1700.into(), &smb_type17).unwrap();
-        smb_tables.add(0x3200.into(), &smb_type32).unwrap();
+        smb_tables.add(0x0000.into(), &smb_type0)?;
+        smb_tables.add(0x0100.into(), &smb_type1)?;
+        smb_tables.add(0x0300.into(), &smb_type4)?;
+        smb_tables.add(phys_mem_array_handle, &smb_type16)?;
+        smb_tables.add(0x1700.into(), &smb_type17)?;
+        smb_tables.add(0x3200.into(), &smb_type32)?;
 
         Ok(smb_tables.commit())
     }
