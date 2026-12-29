@@ -1034,12 +1034,12 @@ fn generate_smbios(params: SmbiosParams) -> anyhow::Result<smbios::TableBytes> {
     let smb_type32 = smbios::table::Type32::default();
 
     let mut smb_tables = smbios::Tables::new(0x7f00.into());
-    smb_tables.add(0x0000.into(), &smb_type0).unwrap();
-    smb_tables.add(0x0100.into(), &smb_type1).unwrap();
-    smb_tables.add(0x0300.into(), &smb_type4).unwrap();
-    smb_tables.add(phys_mem_array_handle, &smb_type16).unwrap();
-    smb_tables.add(0x1700.into(), &smb_type17).unwrap();
-    smb_tables.add(0x3200.into(), &smb_type32).unwrap();
+    smb_tables.add(0x0000.into(), &smb_type0)?;
+    smb_tables.add(0x0100.into(), &smb_type1)?;
+    smb_tables.add(0x0300.into(), &smb_type4)?;
+    smb_tables.add(phys_mem_array_handle, &smb_type16)?;
+    smb_tables.add(0x1700.into(), &smb_type17)?;
+    smb_tables.add(0x3200.into(), &smb_type32)?;
 
     Ok(smb_tables.commit())
 }
@@ -1626,7 +1626,7 @@ fn setup_instance(
             cpuid_ident,
             cpuid_procname,
         })
-        .unwrap();
+        .context("Failed to generate SMBIOS tables")?;
     fwcfg
         .insert_named(
             "etc/smbios/smbios-tables",

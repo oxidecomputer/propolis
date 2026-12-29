@@ -57,7 +57,7 @@ impl Tables {
         handle: Handle,
         table: &dyn Table,
     ) -> Result<(), TableError> {
-        let table_bytes = table.render(handle);
+        let table_bytes = table.render(handle)?;
         let table_size = table_bytes.len();
         assert!(table_size != 0, "table should not be zero-length");
 
@@ -116,11 +116,13 @@ pub struct TableBytes {
     pub structure_table: Vec<u8>,
 }
 
-/// Possible errors when adding [Table] entries to [Tables]
+/// Possible errors when rendering or adding [Table] entries to [Tables]
 #[derive(thiserror::Error, Debug)]
 pub enum TableError {
     #[error("Conflicting handle {0}")]
     HandleConflict(Handle),
+    #[error("Invalid processor {field}: {value} is reserved")]
+    InvalidProcessorCount { field: &'static str, value: u16 },
 }
 
 /// Structure Handle
@@ -259,6 +261,32 @@ mod test {
             ),
             300,
         );
+    }
+
+    #[test]
+    fn add_rejects_reserved_processor_counts() {
+        use table::Type4;
+
+        let mut tables = Tables::new(0x7f00.into());
+        for (expected, processor) in [
+            ("core_count", Type4 { core_count: 0xffff, ..Type4::default() }),
+            (
+                "core_enabled",
+                Type4 { core_enabled: 0xffff, ..Type4::default() },
+            ),
+            (
+                "thread_count",
+                Type4 { thread_count: 0xffff, ..Type4::default() },
+            ),
+        ] {
+            let err = tables.add(0x0300.into(), &processor).unwrap_err();
+            assert!(matches!(
+                err,
+                TableError::InvalidProcessorCount { field, value: 0xffff }
+                    if field == expected
+            ));
+        }
+        tables.add(0x0300.into(), &Type4::default()).unwrap();
     }
 
     fn sum_bytes(data: &[u8]) -> u8 {

@@ -12,13 +12,13 @@
 
 use crate::common::*;
 use crate::firmware::smbios::bits::{self, RawTable};
-use crate::firmware::smbios::{Handle, SmbString, SmbiosVersion};
+use crate::firmware::smbios::{Handle, SmbString, SmbiosVersion, TableError};
 use serde::de::{self, Deserialize};
 use serde::ser::{self, Serialize};
 use strum::{FromRepr, VariantArray};
 
 pub trait Table {
-    fn render(&self, handle: Handle) -> Vec<u8>;
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError>;
 
     /// The minimum SMBIOS version needed by the table. The final SMBIOS entry
     /// point version used is the highest any of the tables require.
@@ -48,7 +48,7 @@ pub struct Type0 {
 }
 
 impl Table for Type0 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
         let bios_characteristics = {
             let low = u64::from(self.bios_characteristics.bits());
             let high = u64::from(self.bios_characteristics_reserved) << 32;
@@ -70,7 +70,7 @@ impl Table for Type0 {
             ..bits::Type0::new(handle.into())
         };
 
-        render_table(data, None, Some(stab))
+        Ok(render_table(data, None, Some(stab)))
     }
 }
 
@@ -363,7 +363,7 @@ pub struct Type1 {
     pub family: SmbString,
 }
 impl Table for Type1 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
         let mut stab = StringTable::new();
         let data = bits::Type1 {
             manufacturer: stab.add(&self.manufacturer),
@@ -377,7 +377,7 @@ impl Table for Type1 {
             ..bits::Type1::new(handle.into())
         };
 
-        render_table(data, None, Some(stab))
+        Ok(render_table(data, None, Some(stab)))
     }
 }
 
@@ -501,13 +501,18 @@ impl Type4 {
         render_table(data, None, Some(stab))
     }
 
-    fn render_v3_0(&self, handle: Handle) -> Vec<u8> {
+    fn render_v3_0(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
         // 0xffff is a reserved value.
         // See Table 26 in section 7.5.6 of DSP0134 for details.
-        assert_ne!(self.core_count, 0xffff);
-        assert_ne!(self.core_enabled, 0xffff);
-        assert_ne!(self.thread_count, 0xffff);
-
+        for (field, value) in [
+            ("core_count", self.core_count),
+            ("core_enabled", self.core_enabled),
+            ("thread_count", self.thread_count),
+        ] {
+            if value == 0xffff {
+                return Err(TableError::InvalidProcessorCount { field, value });
+            }
+        }
         let mut stab = StringTable::new();
         let data = bits::Type4V3_0 {
             socket_designation: stab.add(&self.socket_designation),
@@ -539,13 +544,13 @@ impl Type4 {
             thread_count2: self.thread_count,
             ..bits::Type4V3_0::new(handle.into())
         };
-        render_table(data, None, Some(stab))
+        Ok(render_table(data, None, Some(stab)))
     }
 }
 impl Table for Type4 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
         match self.min_version() {
-            SmbiosVersion::V2_7 => self.render_v2_7(handle),
+            SmbiosVersion::V2_7 => Ok(self.render_v2_7(handle)),
             SmbiosVersion::V3_0 => self.render_v3_0(handle),
         }
     }
@@ -692,7 +697,7 @@ pub mod type4 {
                 thread_count: 8,
                 ..Type4::default()
             };
-            let data = table.render(0x0300.into());
+            let data = table.render(0x0300.into()).unwrap();
             assert_eq!(table.min_version(), SmbiosVersion::V2_7);
             assert_eq!(
                 data[offset_of!(bits::Type4V2_7, header.length)],
@@ -723,7 +728,7 @@ pub mod type4 {
                 thread_count: 512,
                 ..Type4::default()
             };
-            let data = table.render(0x0300.into());
+            let data = table.render(0x0300.into()).unwrap();
             assert_eq!(table.min_version(), SmbiosVersion::V3_0);
             assert_eq!(
                 data[offset_of!(bits::Type4V3_0, header.length)],
@@ -774,7 +779,7 @@ impl Type16 {
     }
 }
 impl Table for Type16 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
         let data = bits::Type16 {
             location: self.location as u8,
             array_use: self.array_use as u8,
@@ -785,7 +790,7 @@ impl Table for Type16 {
             extended_max_capacity: self.extended_max_capacity,
             ..bits::Type16::new(handle.into())
         };
-        render_table(data, None, None)
+        Ok(render_table(data, None, None))
     }
 }
 
@@ -949,7 +954,7 @@ impl Type17 {
     }
 }
 impl Table for Type17 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
         let mut stab = StringTable::new();
         let data = bits::Type17 {
             phys_mem_array_handle: self.phys_mem_array_handle.into(),
@@ -977,28 +982,28 @@ impl Table for Type17 {
             ..bits::Type17::new(handle.into())
         };
 
-        render_table(data, None, Some(stab))
+        Ok(render_table(data, None, Some(stab)))
     }
 }
 
 #[derive(Default)]
 pub struct Type32();
 impl Table for Type32 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
         let data = bits::Type32::new(handle.into());
 
         // Boot status code for "no errors detected"
         let boot_status = [0u8];
 
-        render_table(data, Some(&boot_status), None)
+        Ok(render_table(data, Some(&boot_status), None))
     }
 }
 
 #[derive(Default)]
 pub struct Type127();
 impl Table for Type127 {
-    fn render(&self, handle: Handle) -> Vec<u8> {
-        bits::Type127::new(handle.into()).to_raw_bytes().into()
+    fn render(&self, handle: Handle) -> Result<Vec<u8>, TableError> {
+        Ok(bits::Type127::new(handle.into()).to_raw_bytes().into())
     }
 }
 
