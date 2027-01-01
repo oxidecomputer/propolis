@@ -357,7 +357,9 @@ pub(crate) struct Type127 {
 }
 raw_table_impl!(Type127, 127);
 
-pub(crate) trait RawTable: Sized + FromZeros + IntoBytes + Immutable {
+pub(crate) trait RawTable:
+    Sized + FromZeros + IntoBytes + Immutable
+{
     const TYPE: u8;
 
     fn new(handle: u16) -> Self {
