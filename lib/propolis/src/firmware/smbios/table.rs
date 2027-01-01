@@ -16,6 +16,7 @@ use crate::firmware::smbios::{Handle, SmbString, SmbiosVersion};
 use serde::de::{self, Deserialize};
 use serde::ser::{self, Serialize};
 use strum::{FromRepr, VariantArray};
+use zerocopy::IntoBytes;
 
 pub trait Table {
     fn render(&self, handle: Handle) -> Vec<u8>;
@@ -998,7 +999,7 @@ impl Table for Type32 {
 pub struct Type127();
 impl Table for Type127 {
     fn render(&self, handle: Handle) -> Vec<u8> {
-        bits::Type127::new(handle.into()).to_raw_bytes().into()
+        bits::Type127::new(handle.into()).as_bytes().into()
     }
 }
 
@@ -1023,7 +1024,7 @@ fn render_table(
             .checked_add(extra_data.len() as u8)
             .expect("extra data does not overflow length");
     }
-    let raw_data = raw_table.to_raw_bytes();
+    let raw_data = raw_table.as_bytes();
 
     // non-generic render, for when raw_table has been turned into bytes
     fn _render_table(

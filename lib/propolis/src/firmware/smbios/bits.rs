@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::mem::size_of;
+use zerocopy::{FromZeros, Immutable, IntoBytes};
 
 const ANCHOR32: [u8; 4] = *b"_SM_";
 const ANCHOR64: [u8; 5] = *b"_SM3_";
@@ -14,7 +15,7 @@ pub const TABLE_TERMINATOR: [u8; 2] = [0, 0];
 /// 32-bit SMBIOS Structure Table Entry Point
 ///
 /// See Table 1 in section 5.2.1 of DSP0134 for details.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct EntryPoint32 {
     /// Anchor String (_SM_)
@@ -70,25 +71,17 @@ impl EntryPoint32 {
             std::mem::offset_of!(EntryPoint32, intermed_anchor);
         self.intermed_checksum = 0;
         self.intermed_checksum =
-            checksum(&self.to_raw_bytes()[intermed_anchor_offset..]);
+            checksum(&self.as_bytes()[intermed_anchor_offset..]);
 
         self.ep_checksum = 0;
-        self.ep_checksum = checksum(&self.to_raw_bytes());
-    }
-    pub(crate) fn to_raw_bytes(&self) -> &[u8] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self as *const Self as *const u8,
-                size_of::<Self>(),
-            )
-        }
+        self.ep_checksum = checksum(self.as_bytes());
     }
 }
 
 /// 64-bit SMBIOS Structure Table Entry Point
 ///
 /// See Table 2 in section 5.2.2 of DSP0134 for details.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct EntryPoint64 {
     /// Anchor String (_SM3_)
@@ -128,15 +121,7 @@ impl EntryPoint64 {
     }
     pub(crate) fn update_cksums(&mut self) {
         self.ep_checksum = 0;
-        self.ep_checksum = checksum(&self.to_raw_bytes());
-    }
-    pub(crate) fn to_raw_bytes(&self) -> &[u8] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self as *const Self as *const u8,
-                size_of::<Self>(),
-            )
-        }
+        self.ep_checksum = checksum(self.as_bytes());
     }
 }
 
@@ -145,7 +130,7 @@ fn checksum(data: &[u8]) -> u8 {
     (!sum).wrapping_add(1)
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct StructureHeader {
     pub stype: u8,
@@ -155,7 +140,7 @@ pub(crate) struct StructureHeader {
 
 macro_rules! raw_table_impl {
     ($type_name:ident, $type_val:literal) => {
-        unsafe impl RawTable for $type_name {
+        impl RawTable for $type_name {
             const TYPE: u8 = $type_val;
             fn header_mut(&mut self) -> &mut StructureHeader {
                 &mut self.header
@@ -165,7 +150,7 @@ macro_rules! raw_table_impl {
 }
 
 /// Type 0 (BIOS Information) - Version 2.7
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type0 {
     pub header: StructureHeader,
@@ -184,7 +169,7 @@ pub(crate) struct Type0 {
 raw_table_impl!(Type0, 0);
 
 /// Type 1 (System Information) - Version 2.7
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type1 {
     pub header: StructureHeader,
@@ -201,7 +186,7 @@ raw_table_impl!(Type1, 1);
 
 // We don't create type 2 tables yet, but it's nice to have the definition on hand.
 /// Type 2 (Baseboard Information)
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 #[allow(dead_code)]
 pub(crate) struct Type2 {
@@ -222,7 +207,7 @@ raw_table_impl!(Type2, 2);
 
 // We don't create type 3 tables yet, but it's nice to have the definition on hand.
 /// Type 3 (System Enclosure) - Version 2.7
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 #[allow(dead_code)]
 pub(crate) struct Type3 {
@@ -245,7 +230,7 @@ pub(crate) struct Type3 {
 raw_table_impl!(Type3, 3);
 
 /// Type 4 (Processor Information) - Version 2.7
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type4V2_7 {
     pub header: StructureHeader,
@@ -276,7 +261,7 @@ pub(crate) struct Type4V2_7 {
 raw_table_impl!(Type4V2_7, 4);
 
 /// Type 4 (Processor Information) - Version 3.0
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type4V3_0 {
     pub header: StructureHeader,
@@ -310,7 +295,7 @@ pub(crate) struct Type4V3_0 {
 raw_table_impl!(Type4V3_0, 4);
 
 /// Type 16 (Physical Memory Array) - Version 2.7
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type16 {
     pub header: StructureHeader,
@@ -325,7 +310,7 @@ pub(crate) struct Type16 {
 raw_table_impl!(Type16, 16);
 
 /// Type 17 (Memory Device) - Version 2.7
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type17 {
     pub header: StructureHeader,
@@ -355,7 +340,7 @@ pub(crate) struct Type17 {
 raw_table_impl!(Type17, 17);
 
 /// Type 32 (System Boot Information) - Version 2.7
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type32 {
     pub header: StructureHeader,
@@ -365,21 +350,18 @@ pub(crate) struct Type32 {
 raw_table_impl!(Type32, 32);
 
 /// Type 127 (End-of-Table)
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, FromZeros, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct Type127 {
     pub header: StructureHeader,
 }
 raw_table_impl!(Type127, 127);
 
-pub(crate) unsafe trait RawTable: Sized {
+pub(crate) trait RawTable: Sized + FromZeros + IntoBytes + Immutable {
     const TYPE: u8;
 
     fn new(handle: u16) -> Self {
-        // Safety: All of these structs are repr(C,packed) with no padding,
-        // and thus safe to initialize as zeroed.
-        let mut data =
-            unsafe { std::mem::MaybeUninit::<Self>::zeroed().assume_init() };
+        let mut data = Self::new_zeroed();
 
         let header = data.header_mut();
         header.stype = Self::TYPE;
@@ -390,15 +372,6 @@ pub(crate) unsafe trait RawTable: Sized {
     }
 
     fn header_mut(&mut self) -> &mut StructureHeader;
-
-    fn to_raw_bytes(&self) -> &[u8] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self as *const Self as *const u8,
-                size_of::<Self>(),
-            )
-        }
-    }
 }
 
 #[cfg(test)]
@@ -423,35 +396,35 @@ mod test {
     fn bios_information() {
         assert_eq!(size_of::<Type0>(), 0x18);
         let data = Type0::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type0>(data_raw, 0);
     }
     #[test]
     fn system_information() {
         assert_eq!(size_of::<Type1>(), 0x1b);
         let data = Type1::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type1>(data_raw, 1);
     }
     #[test]
     fn baseboard_information() {
         assert_eq!(size_of::<Type2>(), 0xf);
         let data = Type2::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type2>(data_raw, 2);
     }
     #[test]
     fn system_enclosure() {
         assert_eq!(size_of::<Type3>(), 0x15);
         let data = Type3::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type3>(data_raw, 3);
     }
     #[test]
     fn processor_information_v2_7() {
         assert_eq!(size_of::<Type4V2_7>(), 0x2a);
         let data = Type4V2_7::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type4V2_7>(data_raw, 4);
     }
 
@@ -459,28 +432,28 @@ mod test {
     fn processor_information_v3_0() {
         assert_eq!(size_of::<Type4V3_0>(), 0x30);
         let data = Type4V3_0::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type4V3_0>(data_raw, 4);
     }
     #[test]
     fn physical_memory_array() {
         assert_eq!(size_of::<Type16>(), 0x17);
         let data = Type16::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type16>(data_raw, 16);
     }
     #[test]
     fn memory_device() {
         assert_eq!(size_of::<Type17>(), 0x28);
         let data = Type17::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type17>(data_raw, 17);
     }
     #[test]
     fn system_boot_information() {
         assert_eq!(size_of::<Type32>(), 0xa);
         let data = Type32::new(0xfffe);
-        let data_raw = data.to_raw_bytes();
+        let data_raw = data.as_bytes();
         assert_header::<Type32>(data_raw, 32);
     }
 

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use table::{Table, Type127};
+use zerocopy::IntoBytes;
 
 mod bits;
 pub mod table;
@@ -85,13 +86,13 @@ impl Tables {
                 data.num_structs = self.tables.len() as u16;
                 data.max_struct_sz = self.max_single_size as u16;
                 data.update_cksums();
-                data.to_raw_bytes().to_vec()
+                data.as_bytes().to_vec()
             }
             SmbiosVersion::V3_0 => {
                 let mut data = bits::EntryPoint64::new();
                 data.max_table_size = self.total_size as u32;
                 data.update_cksums();
-                data.to_raw_bytes().to_vec()
+                data.as_bytes().to_vec()
             }
         };
 
